@@ -41,6 +41,8 @@ class PlaybackService : MediaSessionService() {
     private var tickJob: Job? = null
     private var lastReportAt = 0L
     private var lastSaveAt = 0L
+    /** 本次进程内的播放栈，用来实现系统「上一曲」 */
+    private val playedStack = ArrayDeque<com.ryan.xyzcar.data.Episode>()
 
     override fun onCreate() {
         super.onCreate()
@@ -74,7 +76,12 @@ class PlaybackService : MediaSessionService() {
             this, 0, Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-        session = MediaSession.Builder(this, CarPlayer(exo) { swapAuto() })
+        session = MediaSession.Builder(this, CarPlayer(
+            player = exo,
+            swapAuto = { swapAuto() },
+            onNext = { playNextEpisode() },
+            onPrevious = { playPreviousEpisode() },
+        ))
             .setSessionActivity(openApp)
             .setCallback(SessionCallback())
             .build()
@@ -166,6 +173,13 @@ class PlaybackService : MediaSessionService() {
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            // 记录播放栈，供系统「上一曲」回退（最多 30 集）
+            mediaItem?.let { episodeOf(it) }?.let { ep ->
+                if (playedStack.lastOrNull()?.eid != ep.eid) {
+                    playedStack.addLast(ep)
+                    while (playedStack.size > 30) playedStack.removeFirst()
+                }
+            }
             lastSaveAt = 0
             saveAndReport(force = false)
         }
@@ -183,6 +197,50 @@ class PlaybackService : MediaSessionService() {
             exo.prepare()
             exo.play()
         }
+    }
+
+    /**
+     * 系统「下一曲」（方向盘 / 媒体卡片 / 语音）：队列优先 → 自动接续的换集窗口 → 重新推荐一集。
+     * 旧实现把它写成了 seekForward()，于是所有控制方的「下一曲」都变成了快进 30 秒。
+     */
+    private fun playNextEpisode(): Boolean {
+        val local = App.instance.local
+        if (local.queue.isNotEmpty()) { playNextInQueue(); return true }
+        if (swapAuto()) return true
+        val cur = currentEpisode() ?: return false
+        val app = App.instance
+        val account = app.tokens.activeId
+        AutoNext.started.value = null
+        scope.launch {
+            val pick = kotlinx.coroutines.withTimeoutOrNull(10_000) {
+                runCatching { app.repo.pickNext(cur, emptySet()) }.getOrNull()
+            } ?: return@launch
+            if (app.tokens.activeId != account || currentEpisode()?.eid != cur.eid) return@launch
+            playAuto(pick, emptySet(), cur)
+        }
+        return true
+    }
+
+    /**
+     * 系统「上一曲」：播放超过 3 秒先回本集开头（通用播放器行为），
+     * 已在开头则回播放栈里的上一集。
+     */
+    private fun playPreviousEpisode(): Boolean {
+        val pos = runCatching { exo.currentPosition }.getOrDefault(0L)
+        val cur = currentEpisode()
+        val prev = playedStack.dropLast(1).lastOrNull { it.eid != cur?.eid }
+        if (pos > PREV_RESTART_MS || prev == null) {
+            runCatching { exo.seekTo(0) }
+            return true
+        }
+        scope.launch {
+            val startSec = runCatching { App.instance.repo.serverProgress(prev) }.getOrNull() ?: 0
+            val startMs = if (prev.durationSec > 0 && startSec >= prev.durationSec - 5) 0L else startSec * 1000L
+            exo.setMediaItem(buildMediaItem(prev), startMs)
+            exo.prepare()
+            exo.play()
+        }
+        return true
     }
 
     private var planJob: Job? = null
@@ -325,6 +383,8 @@ class PlaybackService : MediaSessionService() {
             private set
         const val SEEK_BACK_MS = 15_000L
         const val SEEK_FORWARD_MS = 30_000L
+        /** 「上一曲」先回本集开头的阈值 */
+        const val PREV_RESTART_MS = 3_000L
         const val REPORT_INTERVAL_MS = 30_000L
         private const val KEY_EPISODE = "episode_json"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
@@ -358,9 +418,18 @@ class PlaybackService : MediaSessionService() {
     }
 }
 
-/** 把「上一曲 / 下一曲」改写成「后退 15 秒 / 前进 30 秒」，并始终对系统声明这两个命令可用 */
+/**
+ * 「上一曲 / 下一曲」按标准语义换集——方向盘、系统媒体卡片、语音、蓝牙耳机都共用这套命令，
+ * 曾经把它改写成 seek 会让所有控制方的「下一曲」都变成快进 30 秒。
+ * App 内「后退 15s / 前进 30s」按钮直接调 seekBack/seekForward，不受影响。
+ */
 @OptIn(UnstableApi::class)
-class CarPlayer(player: Player, private val swapAuto: () -> Boolean = { false }) : ForwardingPlayer(player) {
+class CarPlayer(
+    player: Player,
+    private val swapAuto: () -> Boolean = { false },
+    private val onNext: () -> Boolean = { false },
+    private val onPrevious: () -> Boolean = { false },
+) : ForwardingPlayer(player) {
     override fun getAvailableCommands(): Player.Commands =
         super.getAvailableCommands().buildUpon()
             .addAll(
@@ -371,10 +440,10 @@ class CarPlayer(player: Player, private val swapAuto: () -> Boolean = { false })
 
     override fun isCommandAvailable(command: Int): Boolean = availableCommands.contains(command)
 
-    override fun seekToNext() { if (!swapAuto()) seekForward() }
-    override fun seekToNextMediaItem() { if (!swapAuto()) seekForward() }
-    override fun seekToPrevious() = seekBack()
-    override fun seekToPreviousMediaItem() = seekBack()
+    override fun seekToNext() { if (!swapAuto()) onNext() }
+    override fun seekToNextMediaItem() { if (!swapAuto()) onNext() }
+    override fun seekToPrevious() { onPrevious() }
+    override fun seekToPreviousMediaItem() { onPrevious() }
     override fun hasNextMediaItem(): Boolean = true
     override fun hasPreviousMediaItem(): Boolean = true
 }

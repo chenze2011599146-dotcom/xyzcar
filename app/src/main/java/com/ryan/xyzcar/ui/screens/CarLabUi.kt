@@ -68,7 +68,7 @@ private fun ResultBox(text: String) {
     val x = Xyz
     AnimatedVisibility(text.isNotEmpty(), enter = expandVertically() + fadeIn(), exit = shrinkVertically() + fadeOut()) {
         AnimatedContent(text, transitionSpec = { fadeIn(tween(200)) togetherWith fadeOut(tween(150)) }, label = "labResult") { r ->
-            Text(r, style = MaterialTheme.typography.bodyMedium, color = x.accentText, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(12.dp)).background(x.accentFill).padding(14.dp))
+            Text(r, style = MaterialTheme.typography.bodyMedium, color = x.accentText, modifier = Modifier.fillMaxWidth().padding(top = 8.dp).clip(RoundedCornerShape(Dims.radiusTiny)).background(x.accentFill).padding(14.dp))
         }
     }
 }
@@ -170,7 +170,7 @@ private fun LanShareDialog(s: LanShare.Session, onClose: () -> Unit) {
     Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
         Row(
             verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(32.dp),
-            modifier = Modifier.padding(24.dp).clip(RoundedCornerShape(24.dp)).background(Color.White).padding(28.dp),
+            modifier = Modifier.padding(24.dp).clip(RoundedCornerShape(Dims.radius)).background(Color.White).padding(28.dp),
         ) {
             Column(verticalArrangement = Arrangement.spacedBy(14.dp), modifier = Modifier.width(360.dp)) {
                 Text("手机扫码下载报告", style = MaterialTheme.typography.headlineSmall, color = Color(0xFF161517))
