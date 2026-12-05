@@ -7,6 +7,7 @@ import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -19,6 +20,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import com.ryan.xyzcar.ui.theme.DrawerEase
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -63,6 +65,12 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.rememberGraphicsLayer
+import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.draw.shadow
 import androidx.compose.foundation.border
 import androidx.compose.ui.graphics.Brush
@@ -75,7 +83,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.first
 import androidx.compose.ui.graphics.painter.Painter
 import com.ryan.xyzcar.ui.components.AlbumCard
 import com.ryan.xyzcar.ui.components.McIcons
@@ -166,99 +176,109 @@ fun MainLayout(vm: AppViewModel) {
             Box(Modifier.fillMaxSize()) {
             // 弹窗开关放在 Box 层：Column 收掉之后叠加层还要能看到它
             var queueSheet by remember { mutableStateOf(false) }
-            Column(Modifier.fillMaxSize()) {
-                // 左侧卡片区是否展开：直接用 launcher 写进 Settings.Global 的 key_screen_show
-                // （AppViewModel.compact，-1 = 左侧卡片区展开）。这是唯一可靠的判据，
-                // 抽屉盖住我们左列时它一定会变；不要再靠窗口焦点猜。
-                val drawerOpen = vm.compact
-                // 左列卡片下面那一行「滚动文稿」：跟随当前单集自动取一次文字稿（和全屏播放页共用同一套接口）
-                val cardEid = ps.episode?.eid
-                val cardTranscript by androidx.compose.runtime.produceState<TranscriptUi?>(null, cardEid) {
-                    if (cardEid == null) { value = null; return@produceState }
-                    value = vm.loadTranscript(cardEid)
+            // 左侧卡片区是否展开：直接用 launcher 写进 Settings.Global 的 key_screen_show
+            // （AppViewModel.compact，-1 = 左侧卡片区展开）。这是唯一可靠的判据，
+            // 抽屉盖住我们左列时它一定会变；不要再靠窗口焦点猜。
+            val drawerOpen = vm.compact
+            // 左列卡片下面那一行「滚动文稿」：跟随当前单集自动取一次文字稿（和全屏播放页共用同一套接口）
+            val cardEid = ps.episode?.eid
+            val cardTranscript by androidx.compose.runtime.produceState<TranscriptUi?>(null, cardEid) {
+                if (cardEid == null) { value = null; return@produceState }
+                value = vm.loadTranscript(cardEid)
+            }
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            val closeApp: () -> Unit = { (ctx as? android.app.Activity)?.finish() }
+            // 全屏详情页：两个入口——点左侧卡片（抽屉收起态，走形变）、点底部播放栏（抽屉展开态，走垂直平推）。
+            // 出场改成「两层解耦」：底下那一层（左卡片 + 右栏）几何从头到尾不动，
+            // 从底栏进来的详情页是**叠在它上面的一整页**，退场只把这一页往下平移出屏幕。
+            // 这样"页面滑下去"和"露出原位的卡片"是两件互不干扰的事：
+            // 不翻页、不空白、不瞬跳 —— 一页一实例的写法做不到，因为推出结束时位移必须归零、
+            // 内容还要在同一帧变回卡片，中间必然翻一下或者空一段。
+            var detail by remember { mutableStateOf(false) }
+            var fromBar by remember { mutableStateOf(false) }
+            // 退场先让 detailP 归 0（页面滑下去），滑完再真正关掉 detail、把这一层从组合里摘掉。
+            // 摘掉的那一帧它已经整屏在窗口下沿之外，所以看不到任何跳变。
+            var barClosing by remember { mutableStateOf(false) }
+            // 页面归属只在一种情况下「换宿主」：详情页开着的时候把系统抽屉收起。
+            // 抽屉一收起，左列那张卡片就摆在屏幕上了（不再是"被抽屉盖住"），
+            // 这时整页必须从叠加层交回左列卡片层 —— 交回去以后它就是普通形变页，
+            // 关闭时自然形变收回；留在叠加层就只能平推走，也就是你看到的"抽屉都收起了还在平推"。
+            // holdOverlay = 交接那两帧先让叠加层继续盖在上面：卡片层的详情组是 LaunchedEffect
+            // 之后才挂上的，这两帧它还在画卡片内容，靠叠加层挡住，交接就完全没有缝。
+            var holdOverlay by remember { mutableStateOf(false) }
+            val detailP by androidx.compose.animation.core.animateFloatAsState(
+                if (detail && !barClosing) 1f else 0f,
+                tween(420, easing = FastOutSlowInEasing),
+                label = "detailP",
+            )
+            val dw by androidx.compose.animation.core.animateFloatAsState(
+                if (detail && drawerOpen) 1f else 0f,
+                tween(420, easing = FastOutSlowInEasing),
+                label = "drawerFactor",
+            )
+            // 收尾用动画的真实终点判断，而不是写死一个 430ms：
+            // 系统「动画时长倍率」（开发者选项 / animator_duration_scale）会缩放动画时长，
+            // 写死时间就会在动画还没跑完时把这一层摘掉——那一下就是"跳一下 / 翻页"。
+            LaunchedEffect(barClosing) {
+                if (barClosing) {
+                    androidx.compose.runtime.snapshotFlow { detailP }.first { it <= 0.001f }
+                    detail = false
+                    barClosing = false
                 }
-                val ctx = androidx.compose.ui.platform.LocalContext.current
-                val closeApp: () -> Unit = { (ctx as? android.app.Activity)?.finish() }
-                // 全屏详情页：两个入口——点左侧卡片（抽屉收起态）、点底部播放栏（抽屉展开态）。
-                // fromBar 决定入场是从屏幕下沿往上推；dw 负责「在详情页里展开/收起系统抽屉」时的形变。
-                var detail by remember { mutableStateOf(false) }
-                var fromBar by remember { mutableStateOf(false) }
-                BackHandler(enabled = detail) {
-                    if (queueSheet) queueSheet = false else detail = false
+            }
+            // 抽屉收起 → 把页面交给卡片层（只在"确实是从展开态变过来的"时候触发，
+            // 一进详情抽屉就是收起的那种（底栏直接进）不动它，那条路仍然是平推进平推出）。
+            LaunchedEffect(drawerOpen, detail, fromBar, barClosing) {
+                // 只有在「整页已经推到位」之后才交接，否则会从半路接管 → 画面跳一下。
+                if (!drawerOpen && detail && fromBar && !barClosing) {
+                    androidx.compose.runtime.snapshotFlow { detailP }.first { it >= 0.999f }
+                    holdOverlay = true
+                    fromBar = false
                 }
-                val detailP by androidx.compose.animation.core.animateFloatAsState(
-                    if (detail) 1f else 0f,
-                    tween(420, easing = FastOutSlowInEasing),
-                    label = "detailP",
-                )
-                val dw by androidx.compose.animation.core.animateFloatAsState(
-                    if (detail && drawerOpen) 1f else 0f,
-                    tween(420, easing = FastOutSlowInEasing),
-                    label = "drawerFactor",
-                )
-                Row(Modifier.weight(1f).fillMaxWidth()) {
-                    // 抽屉打开时左侧卡片以「翻页 + 渐隐」方式退出：绕左缘做 rotationY + 淡出，
-                    // 关闭时反向翻回。时长 300ms、余弦 ease-in-out（见 Theme.kt 的 DrawerEase）。
-                    val cardAlpha by animateFloatAsState(
-                        if (drawerOpen && !detail) 0f else 1f, tween(300, easing = DrawerEase), label = "cardAlpha",
-                    )
-                    val cardRot by animateFloatAsState(
-                        if (drawerOpen && !detail) -72f else 0f, tween(300, easing = DrawerEase), label = "cardRot",
-                    )
-                    // 左列宽度：小卡 = 抽屉宽度；全屏详情 = 整屏（内部再留 200px 边距）
-                    val railW by animateDpAsState(
-                        if (detail) fullWidthDp else Dims.railWidth,
-                        tween(420, easing = FastOutSlowInEasing),
-                        label = "railW",
-                    )
-                    Box(
-                        Modifier
-                            .width(railW)
-                            .fillMaxHeight()
-                            // 从底栏进来的详情页：整页从屏幕下沿往上推入（控件本身不动，只推这一层）
-                            .graphicsLayer {
-                                translationY = if (fromBar && detail) (1f - detailP) * size.height else 0f
-                            }
-                            .background(if (detail) Xyz.bg else androidx.compose.ui.graphics.Color.Transparent)
-                    ) {
-                        // 左列吃满高度，宽度 = 系统抽屉展开宽度（748px / 374dp），两态切换不跳位
-                        AlbumCard(
-                            ps, actions,
-                            modifier = Modifier.fillMaxSize().graphicsLayer {
-                                alpha = cardAlpha
-                                rotationY = cardRot
-                                transformOrigin = TransformOrigin(0f, 0.5f)
-                                cameraDistance = 12f * density
-                            },
-                            queueSize = queueSize,
-                            onClose = if (drawerOpen || detail) null else closeApp,
-                            onOpenDetail = {
-                                if (drawerOpen) ps.episode?.let { vm.push(Route.EpisodeDetail(it)) }
-                                else { fromBar = false; detail = true }
-                            },
-                            transcript = cardTranscript,
-                            expanded = detail,
-                            drawerFactor = dw,
-                            onBack = { detail = false },
-                            onQueue = { queueSheet = true },
-                            // 底排 i：详情态先退出全屏，再打开这一集的单集详情（右栏路由页）
-                            onInfo = {
-                                ps.episode?.let { e ->
-                                    detail = false
-                                    vm.push(Route.EpisodeDetail(e))
-                                }
-                            },
-                        )
+            }
+            LaunchedEffect(holdOverlay) {
+                if (holdOverlay) {
+                    androidx.compose.runtime.withFrameNanos { }
+                    androidx.compose.runtime.withFrameNanos { }
+                    holdOverlay = false
+                }
+            }
+            // 关闭详情页。判据 = 「页面现在挂在谁身上」，不看当初从哪个入口进来的：
+            //   · 抽屉展开 → 卡片被抽屉盖着，没有可以形变回去的东西 → 整页平推（B/C 两条都收口到这里）
+            //   · 页面在叠加层、抽屉没开过（底栏进来）→ 与进入对称，平推
+            //   · 页面在卡片层 → 形变收回（卡片原地不动）
+            val closeDetail: () -> Unit = {
+                if (!barClosing) {
+                    when {
+                        drawerOpen -> {
+                            fromBar = true
+                            barClosing = true
+                        }
+                        fromBar -> barClosing = true
+                        else -> detail = false
                     }
+                }
+            }
+            BackHandler(enabled = detail) {
+                if (queueSheet) queueSheet = false else closeDetail()
+            }
+            Column(Modifier.fillMaxSize()) {
+                // 形变只在左列发生，右栏不参与：原来用 Row + weight 时，railW 每帧变宽都会让
+                // 右栏（整个发现/推荐页、Lazy 列表、封面图）跟着重新测量一次，420ms 里重排 25 遍。
+                // 改成 Box 叠放：右栏几何固定（= 卡片态位置），左列浮在上面按 railW 变宽，
+                // 右栏只在绘制相位淡出。视觉等价，但每帧不再触发右栏 measure。
+                Box(Modifier.weight(1f).fillMaxWidth()) {
                     // 右侧：顶部 tab 上移淡出、内容页渐隐（详情页全屏接管时两者都让位）
-                    val sideAlpha = (1f - detailP * 1.6f).coerceIn(0f, 1f)
-                    Column(Modifier.weight(1f).fillMaxHeight().padding(end = Dims.gapLarge)) {
+                    // 从底栏进来的详情是**整页盖在上面**，不是形变接管：底下这层要一直保持全亮，
+                    // 页面一滑开就是完整的原样内容，不能一边滑一边淡入（那样看着像糊了一层）。
+                    val sideAlpha = if (fromBar) 1f else (1f - detailP * 1.6f).coerceIn(0f, 1f)
+                    Column(Modifier.fillMaxSize().padding(start = Dims.railWidth).padding(end = Dims.gapLarge)) {
                         // 抽屉展开时左列的 × 会被盖住 → × 搬到顶栏最左；收起时 × 回到 logo 左侧。
                         // 展开时整排 tab 右移 68dp 给 × 让位，× 自己渐显；关闭时反向。
                         Box(
                             Modifier.graphicsLayer {
                                 alpha = sideAlpha
-                                translationY = -60.dp.toPx() * detailP
+                                translationY = if (fromBar) 0f else -60.dp.toPx() * detailP
                             },
                         ) {
                             TopTabs(vm.currentTab, vm::selectTab, onClose = if (drawerOpen) closeApp else null)
@@ -271,15 +291,114 @@ fun MainLayout(vm: AppViewModel) {
                         }
                         Spacer(Modifier.height(Dims.gapSmall))
                     }
+
+                    // 抽屉打开时左侧卡片以「翻页 + 渐隐」方式退出：绕左缘做 rotationY + 淡出，
+                    // 关闭时反向翻回。时长 300ms、余弦 ease-in-out（见 Theme.kt 的 DrawerEase）。
+                    // 卡片是否该「藏起来」（抽屉自己盖住了它）。
+                    // 关键：从底栏进详情这一路（fromBar），卡片必须一直停在**抽屉态的原样**——
+                    // 抽屉展开时它就是隐藏态，不能因为 detail 变成 true 就翻回来，
+                    // 否则那一下 72°→0° + 淡入就会在页面推上来之前露在左上角，看着像"卡片自己在动"。
+                    val cardHidden = drawerOpen && (!detail || fromBar)
+                    // 详情页在位（含正在退场）的整段时间里，卡片都不许演任何过渡：
+                    // 它不是"要出场的东西"，是背景。之前它在成片里还有动作，是因为关闭时
+                    // fromBar 一变它就 300ms 内 72°→0° 翻回去 + 淡出 —— 这一段正好叠在
+                    // 页面往下滑、卡片区逐渐露出来的过程中，看着就是"左侧卡片在动"。
+                    // 所以：详情在位/退场中 → 直接 snap 到目标值（当帧到位，被页面盖着看不见）；
+                    // 只有完全没有详情时（正常浏览时开合抽屉），才保留 300ms 翻页动画。
+                    val cardInstant = detail || barClosing
+                    val cardAlpha by animateFloatAsState(
+                        if (cardHidden) 0f else 1f,
+                        if (cardInstant) snap() else tween(300, easing = DrawerEase),
+                        label = "cardAlpha",
+                    )
+                    // 侧边卡片的显隐本来就是「翻页」：绕左缘 -72° + 淡出，这是设计，不许动。
+                    // 从底栏进来的详情页是叠在上面的一整页，底下这张卡片不参与任何形变，
+                    // 所以退场时露出来的就是它原本的位置和角度。
+                    val cardRot by animateFloatAsState(
+                        if (cardHidden) -72f else 0f,
+                        if (cardInstant) snap() else tween(300, easing = DrawerEase),
+                        label = "cardRot",
+                    )
+                    // 左列宽度：只有「点卡片形变进详情」这条路才把左列拉成整屏；
+                    // 从底栏进（或在关闭时被叠加层接管）这条路上，底下的左列必须**一直是卡片宽度 374**，
+                    // 一帧都不许动——它要原样露出来。这里用直取而不是动画：
+                    // 接管那一帧叠加层正盖满整屏，宽度的突变它替我们挡住，看不到。
+                    val railWAnim by animateDpAsState(
+                        if (detail) fullWidthDp else Dims.railWidth,
+                        tween(420, easing = FastOutSlowInEasing),
+                        label = "railW",
+                    )
+                    val railW = if (fromBar) Dims.railWidth else railWAnim
+                    // 绘制阶段不能调 @Composable，先把底色取出来（下面叠的那一整页也要用）
+                    val railBg = Xyz.bg
+                    Box(
+                        Modifier
+                            .width(railW)
+                            .fillMaxHeight()
+                            // 裁到自己的框：形变/接管时不留溢出的边
+                            .clipToBounds()
+                            // 底色恒为页面底色（外层 Box 已是同一个 Xyz.bg）：形变途中这层要盖住右栏，
+                            // 所以不能再按 detail 切成透明，否则开合瞬间会透出底下的内容。
+                            .background(railBg),
+                    ) {
+                        run {
+                            // 左列吃满高度，宽度 = 系统抽屉展开宽度（748px / 374dp），两态切换不跳位
+                            AlbumCard(
+                                ps, actions,
+                                modifier = Modifier.fillMaxSize().graphicsLayer {
+                                    alpha = cardAlpha
+                                    rotationY = cardRot
+                                    transformOrigin = TransformOrigin(0f, 0.5f)
+                                    cameraDistance = 12f * density
+                                },
+                                queueSize = queueSize,
+                                onClose = if (drawerOpen || detail) null else closeApp,
+                                onOpenDetail = {
+                                    if (drawerOpen) ps.episode?.let { vm.push(Route.EpisodeDetail(it)) }
+                                    else { fromBar = false; detail = true }
+                                },
+                                transcript = cardTranscript,
+                                // 从底栏进来的详情在另一层，这一实例永远保持「卡片」形态（p=0）
+                                expanded = detail && !fromBar,
+                                // 卡片态不吃抽屉形变因子，保证退场露出时位置就是原位的
+                                drawerFactor = if (fromBar) 0f else dw,
+                                // 被叠加层接管时卡片必须当帧就是卡片态（p=0），
+                                // 否则它会从详情态慢慢收回去，露出来的一路上都在演形变。
+                                collapseInstantly = fromBar,
+                                // 抽屉收起时把整页从叠加层接管过来：这一帧 p 必须就是 1，
+                                // 否则页面会先缩成 374 的卡片再弹回整屏。
+                                snapExpanded = holdOverlay,
+                                onBack = closeDetail,
+                                onQueue = { queueSheet = true },
+                                // 底排 i：详情态先退出全屏，再打开这一集的单集详情（右栏路由页）
+                                onInfo = {
+                                    ps.episode?.let { e ->
+                                        detail = false
+                                        vm.push(Route.EpisodeDetail(e))
+                                    }
+                                },
+                            )
+                        }
+                    }
                 }
                 // 系统 dock 确认无解（前台应用时 HOME 层不绘制，见注意事项 8 节），不再预留 143px。
                 // 展开态底部条从屏幕底部上移出现（300ms 同曲线），收起时回落。
                 AnimatedVisibility(
-                    visible = vm.compact && !detail,
-                    enter = expandVertically(tween(300, easing = DrawerEase)) +
+                    // 从底栏进/出详情时底部条都只用 slide+fade，不用 expand/shrink：
+                    // 那两个是布局动画，每帧改 Column 高度，详情页整棵树会跟着重排（卡顿来源）。
+                    // 从底栏进详情时底部条只淡出；退回时（barClosing）它就同步滑上来，
+                    // 因为那一整页还在往下滑，底部条的动画正好被它挡着跑完，页面一走开就已经就位。
+                    visible = vm.compact && (!detail || barClosing),
+                    enter = if (fromBar) slideInVertically(tween(300, easing = DrawerEase)) { it } +
+                        fadeIn(tween(200))
+                    else expandVertically(tween(300, easing = DrawerEase)) +
                         slideInVertically(tween(300, easing = DrawerEase)) { it } +
                         fadeIn(tween(220)),
-                    exit = shrinkVertically(tween(300, easing = DrawerEase)) +
+                    // 从底栏进详情时，底部条只做淡出，绝不能做 shrink/slide：
+                    // 那两个是布局动画，每帧都会改 Column 高度 → 详情页整棵树（含大字稿）跟着重排一遍。
+                    // 这正是"页面已经在平推了却还是卡"的真正来源，跟推入动画本身无关。
+                    exit = if (fromBar) fadeOut(tween(160))
+                    else shrinkVertically(tween(300, easing = DrawerEase)) +
                         slideOutVertically(tween(300, easing = DrawerEase)) { it } +
                         fadeOut(tween(160)),
                 ) {
@@ -289,6 +408,56 @@ fun MainLayout(vm: AppViewModel) {
                         leadingInset = Dims.railWidth,
                         bottomGap = 8.dp,
                         onExpand = { fromBar = true; detail = true },
+                    )
+                }
+            }
+            // 从底部播放栏进来的整页详情：独立的一层，叠在常态内容之上、播放列表弹窗之下。
+            // 进场/退场都只有它自己的 translationY（从窗口下沿推上来 / 推下去）；
+            // 底下那层（左卡片 + 右栏）几何从头到尾不动，所以退场露出来的一定是原位的卡片：
+            // 不翻页、不空白、不瞬跳。这也是「页面」和「卡片」真正的解耦点。
+            if ((fromBar || holdOverlay) && detail) {
+                val overlayBg = Xyz.bg
+                // 这一层自己的「抽屉因子」：首次组合时 animateFloatAsState 直接以目标值为初值，
+                // 所以进场那一帧就是终态，整页进来时内部不会一边推一边重新排版
+                // （文稿的宽度/顶距都吃这个值 → 之前会看到文字稿从左下角慢慢"长"出来）。
+                // 之后在详情页里开合系统抽屉，它才按 420ms 做形变。
+                val overlayDw by animateFloatAsState(
+                    if (drawerOpen) 1f else 0f,
+                    tween(420, easing = FastOutSlowInEasing),
+                    label = "overlayDw",
+                )
+                // 这层要「吃掉」所有没被页面内部控件接住的点击：否则空白处的触摸会穿透到
+                // 底下那张卡片上（卡片和详情是同一个可播控件，穿透就等于隔空按到播放/切集）。
+                val scrim = remember { androidx.compose.foundation.interaction.MutableInteractionSource() }
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        // clip 在前、位移在后：先按自己的框裁掉，再整块上下平移，
+                        // 于是滑到窗口外的那部分不会压到播放条上，也不会在边缘露一条。
+                        .clipToBounds()
+                        .graphicsLayer { translationY = (1f - detailP) * size.height }
+                        .background(overlayBg)
+                        .clickable(scrim, indication = null, onClick = {}),
+                ) {
+                    AlbumCard(
+                        ps, actions,
+                        modifier = Modifier.fillMaxSize(),
+                        queueSize = queueSize,
+                        onClose = null,
+                        onOpenDetail = {},
+                        transcript = cardTranscript,
+                        expanded = true,
+                        drawerFactor = overlayDw,
+                        // 这一层一出现就是详情终态，内部不再演一遍「卡片→详情」的形变
+                        expandInstantly = true,
+                        onBack = closeDetail,
+                        onQueue = { queueSheet = true },
+                        onInfo = {
+                            ps.episode?.let { e ->
+                                detail = false
+                                vm.push(Route.EpisodeDetail(e))
+                            }
+                        },
                     )
                 }
             }

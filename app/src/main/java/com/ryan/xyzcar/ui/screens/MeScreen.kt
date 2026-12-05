@@ -21,6 +21,7 @@ import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
@@ -524,6 +525,43 @@ fun SettingsScreen(vm: AppViewModel, onBack: (() -> Unit)?) {
     }
 }
 
+/** 设置页的开关行：左标题+说明，右开关（整行可点） */
+@Composable
+private fun LabSwitch(title: String, desc: String, checked: Boolean, onChange: (Boolean) -> Unit) {
+    val x = Xyz
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(Dims.radiusSmall))
+            .clickable { onChange(!checked) }
+            .padding(vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.titleMedium, color = x.text)
+            Text(
+                desc,
+                style = MaterialTheme.typography.bodySmall,
+                color = x.sub,
+                modifier = Modifier.padding(top = 4.dp),
+            )
+        }
+        Spacer(Modifier.width(Dims.gap))
+        androidx.compose.material3.Switch(
+            checked = checked,
+            onCheckedChange = onChange,
+            colors = androidx.compose.material3.SwitchDefaults.colors(
+                checkedThumbColor = Color.White,
+                checkedTrackColor = x.accent,
+                checkedBorderColor = x.accent,
+                uncheckedThumbColor = x.sub,
+                uncheckedTrackColor = x.fill,
+                uncheckedBorderColor = x.border,
+            ),
+        )
+    }
+}
+
 @Composable
 private fun PlaybackSettings(vm: AppViewModel) {
     val x = Xyz
@@ -596,39 +634,4 @@ private tailrec fun android.content.Context.activity(): Activity? = when (this) 
     is Activity -> this
     is ContextWrapper -> baseContext.activity()
     else -> null
-}
-
-/** 原始数据只进导出的报告，屏幕上不列 */
-@Composable
-fun DiagnosticsScreen(onBack: (() -> Unit)?) {
-    val x = Xyz
-    val ctx = LocalContext.current
-    val conf = LocalConfiguration.current
-    val music by androidx.compose.runtime.produceState<String?>(null) {
-        value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-            com.ryan.xyzcar.data.BydBridge.readSwitch(ctx, com.ryan.xyzcar.data.BydBridge.MUSIC_SWITCH)?.let { pkg ->
-                runCatching { ctx.packageManager.getApplicationLabel(ctx.packageManager.getApplicationInfo(pkg, 0)).toString() }.getOrDefault(pkg)
-            } ?: "读不到"
-        }
-    }
-    val rows = listOf(
-        "App 版本" to BuildConfigInfo.VERSION,
-        "车机系统" to android.os.Build.DISPLAY,
-        "Android" to "${android.os.Build.VERSION.RELEASE}（API ${android.os.Build.VERSION.SDK_INT}）",
-        "当前窗口" to "${conf.screenWidthDp} × ${conf.screenHeightDp} dp" + if (ctx.activity()?.isInMultiWindowMode == true) "，分屏中" else "",
-        "小迪默认音乐" to (music ?: "…"),
-    )
-    ScreenHeader("车机信息", onBack)
-    Text("出问题时保存报告或用手机扫码下载，发给开发者", style = MaterialTheme.typography.bodyMedium, color = x.sub)
-    ExportBar()
-    Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(top = 12.dp)) {
-        rows.forEach { (k, v) ->
-            Row(Modifier.fillMaxWidth().padding(vertical = 10.dp)) {
-                Text(k, style = MaterialTheme.typography.bodyLarge, color = x.sub, modifier = Modifier.weight(0.35f))
-                Text(v, style = MaterialTheme.typography.bodyLarge, color = x.text, modifier = Modifier.weight(0.65f))
-            }
-            Hairline()
-        }
-        Spacer(Modifier.height(24.dp))
-    }
 }

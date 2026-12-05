@@ -352,7 +352,51 @@ class PlaybackService : MediaSessionService() {
                 androidx.core.content.IntentCompat.getParcelableExtra(intent, android.content.Intent.EXTRA_KEY_EVENT, android.view.KeyEvent::class.java)
             }.getOrNull()
             com.ryan.xyzcar.data.DebugLog.kv("media", "media_button", "from" to controllerInfo.packageName, "key" to key?.keyCode, "action" to key?.action)
+            if (key != null && key.action == android.view.KeyEvent.ACTION_DOWN) {
+                // 方向盘/面板键按产品口径处理：播放键切播放态，上/下一首键改快退 15s / 快进 30s
+                // （系统媒体卡片、App 内按钮走的是 controller 命令，不经过这里，仍是换集语义）
+                val p = session.player
+                when (key.keyCode) {
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    android.view.KeyEvent.KEYCODE_MEDIA_PLAY,
+                    android.view.KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    android.view.KeyEvent.KEYCODE_MEDIA_STOP,
+                    android.view.KeyEvent.KEYCODE_HEADSETHOOK,
+                    -> {
+                        toggleByPlayer(p)
+                        com.ryan.xyzcar.data.DebugLog.kv("media", "media_button_action", "code" to key.keyCode, "act" to "toggle")
+                        return true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_NEXT,
+                    android.view.KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                    -> {
+                        p.seekForward()
+                        com.ryan.xyzcar.data.DebugLog.kv("media", "media_button_action", "code" to key.keyCode, "act" to "forward")
+                        return true
+                    }
+                    android.view.KeyEvent.KEYCODE_MEDIA_PREVIOUS,
+                    android.view.KeyEvent.KEYCODE_MEDIA_REWIND,
+                    -> {
+                        p.seekBack()
+                        com.ryan.xyzcar.data.DebugLog.kv("media", "media_button_action", "code" to key.keyCode, "act" to "back")
+                        return true
+                    }
+                }
+            }
             return super.onMediaButtonEvent(session, controllerInfo, intent)
+        }
+
+        /** 与 PlayerConnection.togglePlay 同口径：播完从头、IDLE 先 prepare；没有内容时交给 App 内播放键 */
+        private fun toggleByPlayer(p: androidx.media3.common.Player) {
+            when {
+                p.isPlaying -> p.pause()
+                p.mediaItemCount == 0 -> Unit
+                else -> {
+                    if (p.playbackState == androidx.media3.common.Player.STATE_IDLE) p.prepare()
+                    if (p.playbackState == androidx.media3.common.Player.STATE_ENDED) p.seekTo(0)
+                    p.play()
+                }
+            }
         }
 
         // 控制器发来的 MediaItem 会丢掉 uri，这里用 extras 里的单集信息重建
@@ -419,9 +463,9 @@ class PlaybackService : MediaSessionService() {
 }
 
 /**
- * 「上一曲 / 下一曲」按标准语义换集——方向盘、系统媒体卡片、语音、蓝牙耳机都共用这套命令，
- * 曾经把它改写成 seek 会让所有控制方的「下一曲」都变成快进 30 秒。
- * App 内「后退 15s / 前进 30s」按钮直接调 seekBack/seekForward，不受影响。
+ * 「上一曲 / 下一曲」作为 **controller 命令**时（系统媒体卡片、App 内按钮、语音）仍按标准语义换集；
+ * 方向盘/面板键走的是 KEY 事件（见 SessionCallback.onMediaButtonEvent 与 MainActivity.dispatchKeyEvent），
+ * 那里按产品口径改成「回退 15s / 前进 30s」，两者不再共用一套语义。
  */
 @OptIn(UnstableApi::class)
 class CarPlayer(

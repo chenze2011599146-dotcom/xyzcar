@@ -37,7 +37,6 @@ sealed class Route(val key: String) {
     data object SubsShows : Route("subs-shows")
     data object History : Route("history")
     data object Queue : Route("queue")
-    data object Diagnostics : Route("diag")
     data object Settings : Route("settings")
 }
 
@@ -169,8 +168,6 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         private set
     /** 从「发现」页搜索框直接跳过来时置 true：搜索页拿到后立刻把输入框聚焦并拉起键盘，少点一次 */
     var searchAutoFocus by mutableStateOf(false)
-    /** dock 诊断串：车机没有 logcat，直接把 bind/transact/key 的每一步显示在界面上 */
-    var dockStatus by mutableStateOf("")
     private var screenObserver: android.database.ContentObserver? = null
     private var screenCtx: android.content.Context? = null
 

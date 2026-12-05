@@ -502,6 +502,17 @@ private fun TranscriptLines(lines: List<TranscriptLine>, positionMs: Long, accen
         val lead = (list.layoutInfo.viewportSize.height / 3).coerceAtLeast(0)
         list.animateScrollToItem(current, -lead)
     }
+    // 用句子时间轴当 key（撞了就 +1 去重）：换集/回滚时状态跟着句子走，不按 index 复用
+    val rowKeys = remember(lines) {
+        val out = LongArray(lines.size)
+        var last = Long.MIN_VALUE
+        for (i in lines.indices) {
+            val k = if (lines[i].startMs > last) lines[i].startMs else last + 1L
+            out[i] = k
+            last = k
+        }
+        out
+    }
     androidx.compose.foundation.lazy.LazyColumn(
         state = list,
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 48.dp),
@@ -513,17 +524,27 @@ private fun TranscriptLines(lines: List<TranscriptLine>, positionMs: Long, accen
                 drawRect(Brush.verticalGradient(0f to Color.Transparent, fade / size.height to Color.Black, 1f - fade / size.height to Color.Black, 1f to Color.Transparent), blendMode = androidx.compose.ui.graphics.BlendMode.DstIn)
             },
     ) {
-        items(lines.size) { i ->
+        items(lines.size, key = { rowKeys[it] }) { i ->
             val on = i == current
-            val alpha by animateFloatAsState(if (on) 1f else 0.42f, tween(350), label = "lineAlpha")
-            val scale by animateFloatAsState(if (on) 1f else 0.94f, tween(350), label = "lineScale")
+            // 已读行才用专辑色，未读行是中性灰（盖在模糊封面上，灰=透明白），当前行最实。
+            // 换句时颜色 350ms 渐变过去，不是跳一下；颜色不是排版输入，只重绘不重排。
+            val lineColor = animateColorAsState(
+                when {
+                    on -> Color.White
+                    i < current -> accent.copy(alpha = 0.80f)
+                    else -> Color.White.copy(alpha = 0.34f)
+                },
+                tween(350),
+                label = "lineColor",
+            )
+            val scale = animateFloatAsState(if (on) 1f else 0.94f, tween(350), label = "lineScale")
             Text(
                 lines[i].text,
-                color = Color.White,
+                color = lineColor.value,
                 style = MaterialTheme.typography.headlineSmall,
                 fontWeight = if (on) FontWeight.Bold else FontWeight.Medium,
                 modifier = Modifier.fillMaxWidth()
-                    .graphicsLayer { this.alpha = alpha; scaleX = scale; scaleY = scale; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) }
+                    .graphicsLayer { scaleX = scale.value; scaleY = scale.value; transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0f, 0.5f) }
                     .clip(RoundedCornerShape(Dims.radiusTiny))
                     .pressable(pressedScale = 0.98f) { onSeek(lines[i].startMs) }
                     .padding(horizontal = 8.dp, vertical = 10.dp),

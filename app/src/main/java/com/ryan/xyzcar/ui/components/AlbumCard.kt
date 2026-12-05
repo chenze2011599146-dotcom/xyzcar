@@ -1,5 +1,7 @@
 package com.ryan.xyzcar.ui.components
 
+import android.os.SystemClock
+
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.Crossfade
@@ -8,6 +10,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -52,16 +55,20 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.layout.boundsInWindow
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -70,24 +77,33 @@ import androidx.compose.ui.window.Popup
 import androidx.compose.ui.window.PopupProperties
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.painter.Painter
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLayoutResult
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -145,6 +161,22 @@ fun AlbumCard(
      * 只喂给形变用——控件不重建，只按它插值位置/尺寸，所以「展开抽屉」看到的是同一页在变形。
      */
     drawerFactor: Float = 0f,
+    /**
+     * 从底部播放栏进来时，整页是从屏幕下沿平推上来的：内部这套「封面缩小 + 文稿展开」的形变
+     * 必须一次性就位，否则一边推一边变形，看到的就是翻页而不是平推（而且两套动画同时跑会卡）。
+     */
+    expandInstantly: Boolean = false,
+    /**
+     * 退场「揭页」期间用：卡片是留在原地不动的那一层，p 直接钳在 0，
+     * 页面本身已经录成纹理由外面往下平移，这里不许再演形变。
+     */
+    collapseInstantly: Boolean = false,
+    /**
+     * 「接管页」用：页面从叠加层原样交给这一实例时，p 必须当帧就是 1（两帧画面完全一致才叫接管，
+     * 否则会看到页面先缩成卡片再弹回去）。它只是让 p 立刻落到 1，不是常驻的显示态，
+     * 之后照常按 expanded 收放 —— 所以从这一层关页面，走的还是正常的形变退场。
+     */
+    snapExpanded: Boolean = false,
 ) {
     val x = Xyz
     val ep = state.episode
@@ -155,15 +187,45 @@ fun AlbumCard(
     val albumTarget = remember(ep?.color, scheme) { pickAccent(ep?.color, scheme) } ?: scheme.primary
     val album by animateColorAsState(albumTarget, tween(500), label = "albumColor")
     // 0 = 左列小卡，1 = 全屏详情。所有几何都按它插值，保证「已有内容都是移动」而不是重建
-    val p by animateFloatAsState(if (expanded) 1f else 0f, tween(420, easing = FastOutSlowInEasing), label = "cardExpand")
+    // p 是「卡片↔详情」的唯一插值源。注意这里不是靠切换 animationSpec 让它跳变
+    // （spec 切换要等下一帧生效，期间动画已经跑起来了，就是那半帧"翻页"），
+    // 而是直接在当前帧把有效值钳到终态：从底栏进来时整页是平推，内部不许再演一遍形变。
+    val pAnim by animateFloatAsState(
+        if (expanded) 1f else 0f,
+        if (expandInstantly || snapExpanded) snap() else tween(420, easing = FastOutSlowInEasing),
+        label = "cardExpand",
+    )
+    val p = when {
+        collapseInstantly -> 0f
+        expandInstantly -> 1f
+        snapExpanded -> 1f
+        else -> pAnim
+    }
     val dw = drawerFactor.coerceIn(0f, 1f)
+    // 形变的两段内容（卡片组 / 详情组）在整个动画期间都留在组合里，只用 alpha 控制显隐。
+    // 之前按 p 的阈值做 if：详情组要到 p>0.45 才插进来，插进来的那一帧要现测整棵子树
+    // （里面是整列大字稿 + 文字测量），尖峰正好落在动画中段；退场时同理会被瞬间摘掉。
+    // 改成「进场立刻挂上、退场等 480ms 跑完再摘」：动画期间零结构变化，视觉完全一致。
+    var cardAlive by remember { mutableStateOf(!expanded) }
+    var detailAlive by remember { mutableStateOf(expanded) }
+    LaunchedEffect(expanded) {
+        if (expanded) {
+            detailAlive = true
+            // 等推入动画彻底结束再从组合里摘掉卡片组：480ms 正好卡在动画尾巴上，
+            // 摘掉那一帧会再重排一次，看起来就是"落地时顿一下"。放到空闲之后再摘。
+            delay(680)
+            cardAlive = false
+        } else {
+            cardAlive = true
+            delay(480)
+            detailAlive = false
+        }
+    }
 
     BoxWithConstraints(
         // 左侧多留 5dp：系统抽屉自带 40px 侧边条，会压住我们自己的侧边按钮。
         modifier
             .fillMaxSize()
-            // 整卡可点：包括标题下方的空白。子元素（×、五键、标题）自己消费掉点击，不会被这里抢走。
-            .pressable(enabled = ep != null && onOpenDetail != null && !expanded, pressedScale = 1f) { onOpenDetail?.invoke() }
             // 展开态左右各留 100dp（= 车机 200px），内容居中
             .padding(
                 // 抽屉展开时左边整体内缩一个抽屉宽度（748px/374dp）+ 一点缝，避让系统抽屉
@@ -174,6 +236,19 @@ fun AlbumCard(
                 bottom = Dims.gap,
             ),
     ) {
+        // 整卡点击热区（含标题下方空白）。左缘 40px（= 车机 40px）留空：系统抽屉就是从屏幕
+        // 最左往里划打开的，这段若吃点击，划完抬手指会被判成点了卡片、误进专辑详情。
+        // 这里是「把热区挖个洞」而不是盖一条透明消费条——按钮（×/返回）在它上层，照样能点。
+        // 洞只在收起态才挖：详情页整屏都是自己的内容，不需要避让。
+        Box(
+            Modifier
+                .matchParentSize()
+                .padding(start = if (expanded) 0.dp else 40.dp)
+                .pressable(
+                    enabled = ep != null && onOpenDetail != null && !expanded,
+                    pressedScale = 1f,
+                ) { onOpenDetail?.invoke() },
+        )
         // 封面边长：宽度优先；上方与抬头行留 100px（50dp），封面缩小后底部位置不动
         val headGap = lerp(50.dp, 16.dp, p * dw)
         val coverSize = min(maxWidth, maxHeight * 0.42f - (headGap - Dims.gapSmall))
@@ -238,8 +313,8 @@ fun AlbumCard(
                 val out = (p / 0.44f).coerceIn(0f, 1f)
                 val back = ((p - 0.46f) / 0.54f).coerceIn(0f, 1f)
 
-                // 卡片态：整组封面+标题向左滑出
-                if (p < 0.46f && dw < 0.05f) {
+                // 卡片态：整组封面+标题向左滑出（形变期间常驻，靠 alpha 收掉，避免中途插拔）
+                if (cardAlive) {
                     Column(
                         Modifier
                             .align(Alignment.TopCenter)
@@ -258,7 +333,7 @@ fun AlbumCard(
                 }
 
                 // 详情态：封面中心点从「右列正中」插到「左上角」，尺寸同步缩小（纯形变，不重排）
-                if (p > 0.45f) {
+                if (detailAlive) {
                     val cxBig = midW - colW / 2
                     val cyBig = midH / 2 - 44.dp
                     // 抽屉展开时：先量标题/节目名的实际文字宽度，让「小封面 + 标题 + 节目名」整组
@@ -344,12 +419,15 @@ fun AlbumCard(
                 )
 
                 // —— 大字稿：抽屉收起时给右侧封面列让位；抽屉展开后独占全宽、把顶部小图那一行让出来
-                if (p > 0.02f) {
+                if (detailAlive) {
                     val stripH = (miniCover + 20.dp) * dw
                     val trW = lerp(midW - (colW + 40.dp), midW, dw)
                     BigTranscript(
                         transcript = transcript,
                         positionMs = if (ep != null) state.positionMs else 0L,
+                        accent = album,
+                        playing = state.isPlaying,
+                        speed = state.speed,
                         onSeek = a.seekTo,
                         modifier = Modifier
                             .align(Alignment.TopStart)
@@ -503,6 +581,123 @@ private fun PodcastName(ep: Episode?, album: Color, center: Boolean = true) {
 /* ---------------- cover / transcript / seek / buttons ---------------- */
 
 /**
+ * 卡拉 OK 式「文字遮罩进度」——网易云 / QQ 音乐 / ZEGO 歌词组件都是这个做法：
+ * 同一段文字画两遍，底层是未读色，上层是已读色，上层再用 Canvas 裁剪，只露出
+ * 「进度条」已经扫过的那一块。所以看到的是连续的色块在字上推过去，而不是一个字
+ * 一个字地跳色（那正是上一版的毛病）。
+ *
+ * 裁剪区不是一条矩形，而是按 TextLayoutResult 的每个显示行矩形拼出来的：
+ * 前面几行整行填满、正在读的那一行按比例填一半——段落自动换行时，
+ * 进度会顺着行往下走，不会只把第一行涂满。
+ */
+/** 大字稿的排版样式：测量与绘制共用，避免两处不一致 */
+private val TranscriptTextStyle = TextStyle(
+    fontSize = 29.sp,
+    lineHeight = 39.sp,
+    fontWeight = FontWeight.Medium,
+)
+
+private fun karaokeClip(layout: TextLayoutResult, progress: Float): Path {
+    val path = Path()
+    val p = progress.coerceIn(0f, 1f)
+    if (p <= 0f) return path
+    var total = 0f
+    val widths = FloatArray(layout.lineCount)
+    for (i in 0 until layout.lineCount) {
+        widths[i] = (layout.getLineRight(i) - layout.getLineLeft(i)).coerceAtLeast(0f)
+        total += widths[i]
+    }
+    if (total <= 0f) return path
+    var budget = total * p
+    for (i in 0 until layout.lineCount) {
+        if (budget <= 0f) break
+        val left = layout.getLineLeft(i)
+        val take = minOf(widths[i], budget)
+        path.addRect(Rect(left, layout.getLineTop(i), left + take, layout.getLineBottom(i)))
+        budget -= take
+    }
+    return path
+}
+
+/**
+ * 大字稿的一行。
+ *
+ * 关键点：**文字只测量一次，颜色和进度都在 draw 阶段读**。
+ *   · 用 [rememberTextMeasurer] 按 (文本, 可用宽度) 测一次，之后不再排版；
+ *   · 底色用 `animateColorAsState` 建状态，但只在 `drawBehind` 里读 `.value` —— 淡入淡出
+ *     只触发重绘，不触发重组，更不会让 Text 重新测量（颜色本来就不是排版输入）；
+ *   · 上层「已读色」用 [karaokeClip] 裁剪后二次 `drawText`，形成文字做遮罩的进度条。
+ * 之前用两个 `Text` 叠画，颜色一帧一变就整行重组 + 重排，属于用重组做纯绘制的事。
+ */
+/** 扫色速度补偿系数：1.07 = 比实时快 7%（实测色条落后人声约 0.5s / 每句 ~7s）。 */
+private const val SWEEP_LEAD = 1.07f
+
+@Composable
+private fun TranscriptRow(
+    text: String,
+    /** 0 = 还没读到、1 = 已读完、2 = 正在读 */
+    state: Int,
+    /** 未读行：三档里最浅的一档 */
+    unreadColor: Color,
+    /** 已读行：中间一档 */
+    pastColor: Color,
+    /** 当前行：三档里最深的一档 */
+    curColor: Color,
+    /** 当前行里已经扫过的那一截：同色系再深一档 */
+    sweepColor: Color,
+    /** 当前句进度，只有当前句会读它；由 [BigTranscript] 里唯一那根计时器写 */
+    sweep: State<Float>,
+    onClick: () -> Unit,
+) {
+    val baseState = animateColorAsState(
+        when (state) {
+            2 -> curColor
+            1 -> pastColor
+            else -> unreadColor
+        },
+        tween(320),
+        label = "trBase",
+    )
+    val fillState = animateFloatAsState(if (state == 2) 1f else 0f, tween(320), label = "trFill")
+    val density = LocalDensity.current
+    val measurer = rememberTextMeasurer()
+    BoxWithConstraints(
+        Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onClick)
+            .padding(vertical = 2.dp),
+    ) {
+        val widthPx = constraints.maxWidth
+        val layout = remember(text, widthPx, measurer) {
+            measurer.measure(
+                text = AnnotatedString(text),
+                style = TranscriptTextStyle,
+                constraints = Constraints(maxWidth = widthPx.coerceAtLeast(1)),
+            )
+        }
+        val h = with(density) { layout.size.height.toDp() }
+        Box(
+            Modifier
+                .fillMaxWidth()
+                .height(h)
+                .drawBehind {
+                    drawText(layout, color = baseState.value)
+                    val fa = fillState.value
+                    if (fa > 0.004f) {
+                        // 已读行：整行填满（填充层同时淡出到 0，淡完就只留底色一层）
+                        val p = if (state == 2) sweep.value else 1f
+                        if (p > 0.002f) {
+                            clipPath(karaokeClip(layout, p)) {
+                                drawText(layout, color = sweepColor.copy(alpha = sweepColor.alpha * fa))
+                            }
+                        }
+                    }
+                },
+        )
+    }
+}
+
+/**
  * 全屏详情用的「大字稿」：29sp（原小字稿的 2.6 倍），整列滚动，当前句实色、其余淡化。
  * 当前句变化时把这一句滚到屏幕偏上 30% 的位置，读起来是持续往上走，而不是整屏跳。
  */
@@ -510,16 +705,101 @@ private fun PodcastName(ep: Episode?, album: Color, center: Boolean = true) {
 private fun BigTranscript(
     transcript: TranscriptUi?,
     positionMs: Long,
+    accent: Color,
+    playing: Boolean,
+    speed: Float,
     onSeek: (Long) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val x = Xyz
     val lines = (transcript as? TranscriptUi.Ready)?.lines
     if (lines.isNullOrEmpty()) return
-    val cur = remember(lines, positionMs) { currentLine(lines, positionMs) }
-    val state = androidx.compose.foundation.lazy.rememberLazyListState()
-    LaunchedEffect(cur, lines.size) {
-        if (cur >= 0) {
+    // 配色口径（按用户定的）：只有「已读」用专辑色，未读行和当前行的未读部分都是中性灰，只差深浅。
+    //   · readColor   —— 已读：专辑色（深色底纯专辑色只有 1.6:1，先往白里提一档）
+    //   · pastColor   —— 已读完的行：专辑色 70%
+    //   · unreadColor —— 还没读到的行：浅灰
+    //   · curColor    —— 当前行的未读部分：深一点的灰（换句时 320ms 渐变过来）
+    //   · sweepColor  —— 当前行已经扫过的那一截：专辑色实色
+    val readColor = remember(accent, x.bg) {
+        if (x.bg.luminance() < 0.5f) lerp(accent, Color.White, 0.45f) else accent
+    }
+    val pastColor = remember(readColor) { readColor.copy(alpha = 0.7f) }
+    val unreadColor = remember(x.sub) { x.sub.copy(alpha = 0.42f) }
+    val curColor = remember(x.text) { x.text.copy(alpha = 0.70f) }
+    val sweepColor = readColor
+    // 位置每 500ms 才跳一次，但只有「换句」才影响画面。
+    // rememberUpdatedState + derivedStateOf：位置 tick 不再穿透到列表，cur 值不变就没人重组。
+    val pos = androidx.compose.runtime.rememberUpdatedState(positionMs)
+    val playingS = androidx.compose.runtime.rememberUpdatedState(playing)
+    val speedS = androidx.compose.runtime.rememberUpdatedState(speed)
+    val curState = remember(lines) { androidx.compose.runtime.derivedStateOf { currentLine(lines, pos.value) } }
+    val cur by curState
+
+    // 全表唯一的色条计时器：33ms 推进「当前句进度」（ZEGO 歌词组件同为 30ms）。
+    // 只有当前行在 draw 里读 sweep，所以每次推进只重绘一行，不重组任何一行。
+    val sweep = remember { androidx.compose.runtime.mutableFloatStateOf(0f) }
+    val anchorPos = remember { androidx.compose.runtime.mutableLongStateOf(positionMs) }
+    val anchorAt = remember { androidx.compose.runtime.mutableLongStateOf(SystemClock.elapsedRealtime()) }
+    LaunchedEffect(positionMs) {
+        anchorPos.longValue = positionMs
+        anchorAt.longValue = SystemClock.elapsedRealtime()
+    }
+    LaunchedEffect(lines) {
+        while (true) {
+            val c = curState.value
+            val start = lines.getOrNull(c)?.startMs ?: 0L
+            val end = lines.getOrNull(c + 1)?.startMs ?: (start + 4000L)
+            val span = (end - start).coerceAtLeast(600L)
+            val advance = if (playingS.value) {
+                ((SystemClock.elapsedRealtime() - anchorAt.longValue) * speedS.value.coerceIn(0.25f, 3f)).toLong()
+            } else 0L
+            // 扫色跟读的进度补偿：实测色条普遍比人声慢约 0.5s（一句约 7s → 约慢 7%）。
+            // 把「已过时间 / 本句时长」乘 1.07，等于让扫色速度整体快 7%：句子结束前 ~0.5s 就追平，
+            // 之后被 clamp 停在 1，不会溢到下一句；换句时进度从 0 重新起，误差不累积。
+            val p = (((anchorPos.longValue + advance - start).toFloat() / span) * SWEEP_LEAD).coerceIn(0f, 1f)
+            if (p != sweep.floatValue) sweep.floatValue = p
+            kotlinx.coroutines.delay(33)
+        }
+    }
+    // 句子时间轴当 key：换集/回滚时状态跟着句子走，不会按 index 错位复用
+    val rowKeys = remember(lines) {
+        val out = ArrayList<Long>(lines.size)
+        var last = Long.MIN_VALUE
+        for (l in lines) {
+            val k = if (l.startMs > last) l.startMs else last + 1L
+            out.add(k)
+            last = k
+        }
+        out
+    }
+    // 打开就在当前播放位置，不演「从第 0 句滚下来」。
+    // 成熟口径（微信、Telegram、Apple Music 歌词都是这一套）：
+    //   ① initialFirstVisibleItemIndex 让首帧 layout 就落在当前句；
+    //   ② 视口高度要等一次真实 layout 才知道，所以再用一次「无动画 scrollToItem」
+    //      把「当前句置于视口 30% 处」这个偏置补上（scrollToItem 是跳变，不是动画）；
+    //   ③ 两者都发生在第一帧可见之前，用户看不到任何滚动。
+    // 之后换句才走 animateScrollToItem（有动画的跟随）。
+    val firstCur = remember(lines) {
+        currentLine(lines, pos.value).coerceIn(0, lines.lastIndex)
+    }
+    val state = androidx.compose.foundation.lazy.rememberLazyListState(
+        initialFirstVisibleItemIndex = firstCur,
+    )
+    var positioned by remember(lines) { androidx.compose.runtime.mutableStateOf(false) }
+    LaunchedEffect(lines) {
+        // 首次组合时 layoutInfo.viewportSize 还是 0，等一帧
+        var tries = 0
+        var vp = state.layoutInfo.viewportSize.height
+        while (vp <= 0 && tries < 12) {
+            kotlinx.coroutines.delay(8)
+            vp = state.layoutInfo.viewportSize.height
+            tries++
+        }
+        if (vp > 0) state.scrollToItem(firstCur, -(vp * 0.30f).toInt())
+        positioned = true
+    }
+    LaunchedEffect(cur) {
+        if (positioned && cur >= 0 && cur != firstCur) {
             val vp = state.layoutInfo.viewportSize.height
             state.animateScrollToItem(
                 index = cur.coerceIn(0, lines.lastIndex),
@@ -534,16 +814,21 @@ private fun BigTranscript(
         verticalArrangement = Arrangement.spacedBy(12.dp),
         contentPadding = androidx.compose.foundation.layout.PaddingValues(vertical = 28.dp),
     ) {
-        itemsIndexed(lines) { i, line ->
-            Text(
-                line.text,
-                fontSize = 29.sp,
-                lineHeight = 39.sp,
-                color = if (i == cur) x.text.copy(alpha = 0.88f) else x.sub.copy(alpha = 0.5f),
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onSeek(line.startMs) }
-                    .padding(vertical = 2.dp),
+        itemsIndexed(lines, key = { i, _ -> rowKeys[i] }) { i, line ->
+            // 三档：还没读到的浅灰 → 读过的中灰 → 正在读的深灰（扫过的那一截再深一档）
+            TranscriptRow(
+                text = line.text,
+                state = when {
+                    i == cur -> 2
+                    i < cur -> 1
+                    else -> 0
+                },
+                unreadColor = unreadColor,
+                pastColor = pastColor,
+                curColor = curColor,
+                sweepColor = sweepColor,
+                sweep = sweep,
+                onClick = { onSeek(line.startMs) },
             )
         }
     }

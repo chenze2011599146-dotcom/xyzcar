@@ -22,8 +22,8 @@ android {
         applicationId = providers.gradleProperty("appId").orNull ?: "com.ryan.xyzcar"
         minSdk = 26
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.0.22"
+        versionCode = 37
+        versionName = "0.0.37"
     }
 
     signingConfigs {
