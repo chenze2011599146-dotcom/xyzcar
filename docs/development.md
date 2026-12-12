@@ -50,6 +50,8 @@ adb shell am start -n com.ryan.xyzcar/.MainActivity --ez demo true
 
 `signing/release.jks` 和 `signing/signing.properties` 是正式包的签名，已加入 `.gitignore`。**请自行备份**：之后升级安装必须用同一个密钥，丢了就只能卸载重装（本地播放队列和设置会丢，账号数据在服务端不受影响）。
 
+2026-12 起（0.0.38）换成了一套新密钥，证书 SHA-256 为 `9f6facf501def1b857f02858be87e7631743f554554027dc201fe2667416a177`；换钥前装的旧版必须卸载才能装新版，之后升级保持这套密钥。
+
 ## 发布
 
 推送 `v<versionName>` 标签触发 `.github/workflows/release.yml`：
@@ -58,7 +60,9 @@ adb shell am start -n com.ryan.xyzcar/.MainActivity --ez demo true
 2. 创建 GitHub Release，上传 `xyzcar-<版本>.apk` 和 `.sha256`；更新说明取上个 tag 以来的 `feat` / `fix` / `perf` 提交标题
 3. 同步到 [Gitee](https://gitee.com/xiayuryan/xyzcar)：仓库只保留一个 README 提交（不含源码），创建同名发行版并上传同样两个文件
 
-App 的「检查更新」先读 Gitee 最新发行版，失败再读 GitHub；下载同样 Gitee 优先，SHA-256 不一致就换源。
+App 的「检查更新」只认本仓库 `qiyuan-A07` 分支的发行版：读取 `chenze2011599146-dotcom/xyzcar` 的 Release 列表，只取 tag 为 `a07-v*` 且版本号最大的一条（草稿、预发布忽略），下载 `browser_download_url` 指向的 APK，并校验 Release 附件的 `digest`（sha256）；老发行版没有 digest 时读同名 `.sha256`。
+
+分支包的发法：在 `qiyuan-A07` 上打 `a07-v<versionName>` 标签，Release 附件直接放构建出来的 APK（文件名不限制，只要求以 `.apk` 结尾）。Gitee 镜像和上游 `v*` 包都不再作为更新渠道。
 
 补发某个已有 tag 到 Gitee：Actions → release → Run workflow，填 tag。
 
