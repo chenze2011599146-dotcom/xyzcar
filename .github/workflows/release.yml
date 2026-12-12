@@ -70,7 +70,7 @@ jobs:
           apk=app/build/outputs/apk/release/app-release.apk
           bt=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
           "$bt/apksigner" verify --print-certs "$apk" | tee /dev/stderr \
-            | grep -qi 4a9cd6451ec8d5bbe217f9bbd70d97c67652010347ac9befa3996a85a957befa \
+            | grep -qi 9f6facf501def1b857f02858be87e7631743f554554027dc201fe2667416a177 \
             || { echo "::error::unexpected signing certificate"; exit 1; }
           cp "$apk" "xyzcar-$VERSION.apk"
           sha256sum "xyzcar-$VERSION.apk" > "xyzcar-$VERSION.apk.sha256"
