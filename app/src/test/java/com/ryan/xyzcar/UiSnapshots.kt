@@ -36,6 +36,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
@@ -74,16 +75,15 @@ import com.ryan.xyzcar.ui.screens.EpisodePager
 import com.ryan.xyzcar.ui.screens.InfoRow
 import com.ryan.xyzcar.ui.screens.LoginContent
 import com.ryan.xyzcar.ui.screens.MenuRow
-import com.ryan.xyzcar.ui.screens.QueueRow
+import com.ryan.xyzcar.ui.components.QueueRow
 import com.ryan.xyzcar.ui.screens.RecommendCard
 import com.ryan.xyzcar.ui.screens.SearchPill
-import com.ryan.xyzcar.ui.screens.ThemeCard
+import com.ryan.xyzcar.ui.screens.CarLabSection
 import com.ryan.xyzcar.ui.screens.TickSlider
 import com.ryan.xyzcar.data.api.XyzApi
 import com.ryan.xyzcar.data.Category
 import com.ryan.xyzcar.ui.theme.Chroma
 import com.ryan.xyzcar.ui.theme.Dims
-import com.ryan.xyzcar.ui.theme.ThemeMode
 import com.ryan.xyzcar.ui.theme.Xyz
 import com.ryan.xyzcar.ui.theme.XyzCarTheme
 import org.junit.Rule
@@ -171,13 +171,13 @@ class UiSnapshots {
 
     @Test fun discoverLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(Tab.Discover) { Discover() } } }
+        shot { XyzCarTheme { Landscape(Tab.Discover) { Discover() } } }
     }
 
     @Test fun discoverTopLists() {
         paparazzi.unsafeUpdateConfig(config(night = false))
         shot {
-            XyzCarTheme(ThemeMode.Light) {
+            XyzCarTheme {
                 Landscape(Tab.Discover) {
                     val tops = com.ryan.xyzcar.data.TOP_LIST_TITLES.map { (cat, title) ->
                         com.ryan.xyzcar.data.DiscoverySection(title, episodes = DemoData.topLists[cat].orEmpty().ifEmpty { eps }.take(15), topCategory = cat)
@@ -191,7 +191,7 @@ class UiSnapshots {
 
     @Test fun discoverDark() {
         paparazzi.unsafeUpdateConfig(config(night = true))
-        shot { XyzCarTheme(ThemeMode.Dark) { Landscape(Tab.Discover) { Discover() } } }
+        shot { XyzCarTheme { Landscape(Tab.Discover) { Discover() } } }
     }
 
     @Composable
@@ -210,12 +210,12 @@ class UiSnapshots {
 
     @Test fun recommendLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(Tab.Recommend) { Recommend() } } }
+        shot { XyzCarTheme { Landscape(Tab.Recommend) { Recommend() } } }
     }
 
     @Test fun recommendDark() {
         paparazzi.unsafeUpdateConfig(config(night = true))
-        shot { XyzCarTheme(ThemeMode.Dark) { Landscape(Tab.Recommend) { Recommend() } } }
+        shot { XyzCarTheme { Landscape(Tab.Recommend) { Recommend() } } }
     }
 
     @Composable
@@ -239,18 +239,18 @@ class UiSnapshots {
 
     @Test fun updatesLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(Tab.Subscriptions) { Updates() } } }
+        shot { XyzCarTheme { Landscape(Tab.Subscriptions) { Updates() } } }
     }
 
     @Test fun updatesDarkLargest() {
         paparazzi.unsafeUpdateConfig(config(night = true))
-        shot { XyzCarTheme(ThemeMode.Dark) { Landscape(Tab.Subscriptions, SIZE_SCALES.last()) { Updates() } } }
+        shot { XyzCarTheme { Landscape(Tab.Subscriptions, SIZE_SCALES.last()) { Updates() } } }
     }
 
     @Test fun searchResultsLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
         val k = eps.first().title.take(2)
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(Tab.Search) {
+        shot { XyzCarTheme { Landscape(Tab.Search) {
             ScreenHeader("搜索", null)
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.padding(bottom = 8.dp)) {
                 Chip("综合", selected = true) {}; Chip("节目") {}; Chip("单集") {}
@@ -278,14 +278,11 @@ class UiSnapshots {
                 MenuRow(Icons.Filled.History, "收听历史") {}
                 MenuRow(Icons.Filled.DirectionsCar, "车机信息", "分屏、语音排查用") {}
                 InfoRow("版本", "v0.0.2")
-                InfoRow("源码地址", "github.com/xiayu1996/xyzcar", link = true) {}
+                InfoRow("源码地址", "github.com/chenze2011599146-dotcom/xyzcar", link = true) {}
                 InfoRow("许可协议", "PolyForm 非商用 1.0.0")
             }
             Column(Modifier.weight(1f)) {
                 Text("外观", style = MaterialTheme.typography.titleLarge, color = Xyz.text, modifier = Modifier.padding(bottom = 14.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                    ThemeMode.entries.forEach { m -> ThemeCard(m, m == ThemeMode.System, Modifier.weight(1f)) {} }
-                }
                 Text("显示大小", style = MaterialTheme.typography.titleLarge, color = Xyz.text, modifier = Modifier.padding(top = 36.dp))
                 TickSlider(2, com.ryan.xyzcar.data.SIZE_LABELS) {}
             }
@@ -294,7 +291,7 @@ class UiSnapshots {
 
     @Test fun meLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(Tab.Me) { Me() } } }
+        shot { XyzCarTheme { Landscape(Tab.Me) { Me() } } }
     }
 
     private fun tall(heightPx: Int) = DeviceConfig.PIXEL_C.copy(
@@ -305,7 +302,7 @@ class UiSnapshots {
     @Test fun meFullPage() {
         paparazzi.unsafeUpdateConfig(tall(2100))
         val store = com.ryan.xyzcar.data.LocalStore(paparazzi.context)
-        shot { XyzCarTheme(ThemeMode.Light) { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
             Row(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 16.dp), horizontalArrangement = Arrangement.spacedBy(48.dp)) {
                 Column(Modifier.width(520.dp)) {
                     Text("演示账号", style = MaterialTheme.typography.headlineLarge, color = Xyz.text)
@@ -318,14 +315,11 @@ class UiSnapshots {
                     MenuRow(Icons.Filled.SystemUpdate, "检查更新", "当前 v0.0.4") {}
                     MenuRow(Icons.AutoMirrored.Filled.Logout, "退出登录") {}
                     InfoRow("版本", "v0.0.4")
-                    InfoRow("源码地址", "github.com/xiayu1996/xyzcar", link = true) {}
+                    InfoRow("源码地址", "github.com/chenze2011599146-dotcom/xyzcar", link = true) {}
                     InfoRow("许可协议", "PolyForm 非商用 1.0.0")
                 }
                 Column(Modifier.weight(1f)) {
                     Text("外观", style = MaterialTheme.typography.titleLarge, color = Xyz.text, modifier = Modifier.padding(bottom = 14.dp))
-                    Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
-                        ThemeMode.entries.forEach { m -> ThemeCard(m, m == ThemeMode.System, Modifier.weight(1f)) {} }
-                    }
                     Text("显示大小", style = MaterialTheme.typography.titleLarge, color = Xyz.text, modifier = Modifier.padding(top = 36.dp))
                     TickSlider(2, com.ryan.xyzcar.data.SIZE_LABELS) {}
                     Text("播放", style = MaterialTheme.typography.titleLarge, color = Xyz.text, modifier = Modifier.padding(top = 36.dp))
@@ -339,7 +333,7 @@ class UiSnapshots {
 
     @Test fun autoNextBanner() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
             Column(Modifier.fillMaxSize().padding(32.dp)) {
                 com.ryan.xyzcar.ui.components.AutoNextBar(com.ryan.xyzcar.ui.components.AutoNextNotice("接下来 · 接着补这个节目", "vol.276 一个很长很长的单集标题，用来看截断效果是否正常", "不要自动播", false)) {}
                 com.ryan.xyzcar.ui.components.AutoNextBar(com.ryan.xyzcar.ui.components.AutoNextNotice("已自动播放 · 接着听没听完的", "vol.275 桃酥辣条干脆面", "换一集", true)) {}
@@ -350,40 +344,40 @@ class UiSnapshots {
     /** 比亚迪相关段落只在车上出现，截图里没有 */
     @Test fun diagnosticsFullPage() {
         paparazzi.unsafeUpdateConfig(tall(1300))
-        shot { XyzCarTheme(ThemeMode.Light) { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = Xyz.bg, contentColor = Xyz.text) {
             Column(Modifier.fillMaxSize().padding(horizontal = 32.dp, vertical = 16.dp)) { com.ryan.xyzcar.ui.screens.DiagnosticsScreen(onBack = {}) }
         } } }
     }
 
     @Test fun playerFull() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { FullPlayer(playing, 15, noop) } }
+        shot { XyzCarTheme { FullPlayer(playing, 15, noop) } }
     }
 
     @Test fun playerTranscript() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { FullPlayer(playing, 15, noop, transcript = com.ryan.xyzcar.ui.components.TranscriptUi.Ready(DemoData.transcript())) } }
+        shot { XyzCarTheme { FullPlayer(playing, 15, noop, transcript = com.ryan.xyzcar.ui.components.TranscriptUi.Ready(DemoData.transcript())) } }
     }
 
     /** 分屏 1/2 */
     @Test fun playerSplit() {
         paparazzi.unsafeUpdateConfig(config(night = false, widthPx = 960))
-        shot { XyzCarTheme(ThemeMode.Light) { FullPlayer(playing, 15, noop) } }
+        shot { XyzCarTheme { FullPlayer(playing, 15, noop) } }
     }
 
     /** 分屏 1/3 */
     @Test fun playerNarrow() {
         paparazzi.unsafeUpdateConfig(config(night = false, widthPx = 630))
-        shot { XyzCarTheme(ThemeMode.Light) { FullPlayer(playing, null, noop) } }
+        shot { XyzCarTheme { FullPlayer(playing, null, noop) } }
     }
 
     /** 分屏 1/3 */
     @Test fun narrowSplitLight() {
         paparazzi.unsafeUpdateConfig(config(night = false, widthPx = 630))
-        shot { XyzCarTheme(ThemeMode.Light) { androidx.compose.material3.Surface(color = Xyz.bg) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = Xyz.bg) {
             Column(Modifier.fillMaxSize()) {
                 Column(Modifier.weight(1f).padding(horizontal = 16.dp)) { ContentScale(SIZE_SCALES[SIZE_DEFAULT]) { Column {
-                    ScreenHeader("发现", null) { RoundIconButton(Icons.Filled.Search, "搜索") {} }
+                    ScreenHeader("发现", null) { RoundIconButton(rememberVectorPainter(Icons.Filled.Search), "搜索") {} }
                     SectionTitle("为你推荐")
                     eps.take(5).forEach { EpisodeRow(it, {}, {}) }
                 } } }
@@ -397,14 +391,14 @@ class UiSnapshots {
 
     @Test fun loginLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background) {
             LoginContent(fakeQr, XyzApi.QrState.WAITING, null, {}, {})
         } } }
     }
 
     @Test fun loginDarkScannedPortrait() {
         paparazzi.unsafeUpdateConfig(config(night = true, portrait = true))
-        shot { XyzCarTheme(ThemeMode.Dark) { androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background) {
+        shot { XyzCarTheme { androidx.compose.material3.Surface(color = MaterialTheme.colorScheme.background) {
             LoginContent(fakeQr, XyzApi.QrState.SCANNED, null, {}, null)
         } } }
     }
@@ -414,18 +408,23 @@ class UiSnapshots {
         val q = DemoData.episodes.take(4)
         ScreenHeader("播放列表", {}) { BigButton("清空", secondary = true) {} }
         LazyColumn {
-            items(q.size) { i -> QueueRow(q[i], i == 0, {}, {}, {}, {}) }
+            items(q.size) { i ->
+                QueueRow(
+                    q[i], index = i, total = q.size, playing = i == 0,
+                    onOpen = {}, onPlay = {}, onNextUp = {}, onUp = {}, onDown = {}, onRemove = {},
+                )
+            }
         }
     }
 
     @Test fun queueLight() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(null) { Queue() } } }
+        shot { XyzCarTheme { Landscape(null) { Queue() } } }
     }
 
     /** 放大到特大时排序按钮换到第二行，标题不被挤 */
     @Test fun queueLightLargest() {
         paparazzi.unsafeUpdateConfig(config(night = false))
-        shot { XyzCarTheme(ThemeMode.Light) { Landscape(null, SIZE_SCALES.last()) { Queue() } } }
+        shot { XyzCarTheme { Landscape(null, SIZE_SCALES.last()) { Queue() } } }
     }
 }
