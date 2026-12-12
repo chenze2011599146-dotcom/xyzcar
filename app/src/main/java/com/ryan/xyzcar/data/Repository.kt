@@ -337,8 +337,15 @@ class Repository(
     fun rejectAuto(eid: String) { local.autoRejected = local.autoRejected.filter { it != eid } + eid }
 
     val queue: List<Episode> get() = local.queue
+
+    /** 追加到队尾，用户说的「加入播放列表」 */
     fun enqueue(ep: Episode) { local.queue = local.queue.filter { it.eid != ep.eid } + ep }
+
+    /** 插到队首，用户说的「下一首播放」 */
+    fun enqueueNext(ep: Episode) { local.queue = listOf(ep) + local.queue.filter { it.eid != ep.eid } }
+
     fun removeFromQueue(eid: String) { local.queue = local.queue.filter { it.eid != eid } }
+
     fun moveInQueue(eid: String, delta: Int) {
         val q = local.queue.toMutableList()
         val i = q.indexOfFirst { it.eid == eid }
@@ -347,11 +354,68 @@ class Repository(
         q.add(j, q.removeAt(i))
         local.queue = q
     }
+
+    /** 拖不了，但「挪到第 n 位」还是要有：播下一首 / 提到最前都靠它 */
+    fun moveInQueueTo(eid: String, index: Int) {
+        val q = local.queue.toMutableList()
+        val i = q.indexOfFirst { it.eid == eid }
+        if (i < 0) return
+        val j = index.coerceIn(0, q.lastIndex)
+        if (i == j) return
+        q.add(j, q.removeAt(i))
+        local.queue = q
+    }
+
     fun clearQueue() { local.queue = emptyList() }
+
+    val playContext: PlayContext? get() = local.playContext
+
+    /**
+     * 播放 [ep] 时确定「下一集从哪来」：
+     * - 给了它所在的列表（节目页 / 单集页 / 顺序播放）→ 用这个列表的顺序建上下文；
+     * - 没给列表但和上一集同节目 → 沿用旧上下文，别把长节目听一半的进度弄丢；
+     * - 换节目又没列表 → 清掉，交给 [pickNext] 兜底。
+     */
+    fun syncPlayContext(ep: Episode, from: List<Episode>? = null) {
+        if (from != null && from.size > 1) {
+            val ordered = (if (from.any { it.eid == ep.eid }) from else listOf(ep) + from)
+                .distinctBy { it.eid }.map { it.lite() }
+            // 长节目只留当前前后的一段：当前集必须留在窗口里
+            val at = ordered.indexOfFirst { it.eid == ep.eid }.coerceAtLeast(0)
+            val start = (at - CONTEXT_BEFORE).coerceAtLeast(0)
+            local.playContext = PlayContext(
+                pid = ep.pid,
+                title = ep.podcastTitle.ifEmpty { local.playContext?.title.orEmpty() },
+                items = ordered.drop(start).take(PlayContext.MAX_ITEMS),
+            )
+            return
+        }
+        val old = local.playContext
+        if (old != null && old.pid == ep.pid && old.indexOf(ep.eid) >= 0) return
+        local.playContext = null
+    }
+
+    /** 上下文里的下一集（纯本地，不联网） */
+    fun contextNext(ep: Episode): Episode? = local.playContext?.nextAfter(ep.eid)
+
+    /** 上下文里后面还有几集 */
+    fun contextUpcoming(ep: Episode): Int = local.playContext?.upcomingAfter(ep.eid) ?: 0
+
+    fun clearPlayContext() { local.playContext = null }
+
+    /** 自动连播开关（设置里的那一个），播放上下文也要听它的 */
+    val autoContinue: Boolean get() = local.autoContinue
+
+    /** 单集循环 */
+    var repeatOne: Boolean
+        get() = local.repeatOne
+        set(v) { local.repeatOne = v }
 
     companion object {
         const val CACHE_MS = 5 * 60 * 1000L
         /** 够来回切换几个分类、节目，又不会越积越多 */
         const val MAX_CACHED = 40
+        /** 上下文里当前集前面保留几集，供「上一集」回退 */
+        private const val CONTEXT_BEFORE = 20
     }
 }

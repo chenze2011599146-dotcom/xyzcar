@@ -40,6 +40,16 @@ class LocalStore(context: Context, private val account: () -> String? = { Accoun
         get() = prefs.getString(scoped("queue"), null)?.let { runCatching { json.decodeFromString(ListSerializer(Episode.serializer()), it) }.getOrNull() } ?: emptyList()
         set(v) = prefs.edit().putString(scoped("queue"), json.encodeToString(ListSerializer(Episode.serializer()), v)).apply()
 
+    /** 单集循环：只循环当前这一集，不进队列也不接上下文 */
+    var repeatOne: Boolean
+        get() = prefs.getBoolean(scoped("repeat_one"), false)
+        set(v) = prefs.edit().putBoolean(scoped("repeat_one"), v).apply()
+
+    /** 播放上下文：点某集时所在列表的顺序，播完按它接下一集（见 [PlayContext]） */
+    var playContext: PlayContext?
+        get() = prefs.getString(scoped("play_context"), null)?.let { runCatching { json.decodeFromString(PlayContext.serializer(), it) }.getOrNull() }
+        set(v) = prefs.edit().putString(scoped("play_context"), v?.let { json.encodeToString(PlayContext.serializer(), it) }).apply()
+
     var pendingProgress: List<PendingProgress>
         get() = pendingProgressOf(account())
         set(v) = setPendingProgressOf(account(), v)
@@ -143,6 +153,6 @@ class LocalStore(context: Context, private val account: () -> String? = { Accoun
     }
 
     private companion object {
-        val SCOPED = setOf("last_played", "queue", "pending_progress", "recent_searches", "auto_rejected")
+        val SCOPED = setOf("last_played", "queue", "play_context", "repeat_one", "pending_progress", "recent_searches", "auto_rejected")
     }
 }
