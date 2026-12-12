@@ -162,7 +162,11 @@ class PlayerConnection(private val context: Context) {
         }
     }
 
-    fun play(ep: Episode) {
+    /**
+     * 播一集。[from] 是它所在的列表（节目页、单集页右栏、顺序播放），
+     * 用来建立播放上下文：播完顺着这个列表往下接，不用把整册塞进队列。
+     */
+    fun play(ep: Episode, from: List<Episode>? = null) {
         scope.launch {
             val c = controller ?: return@launch
             val full = runCatching { app.repo.ensurePlayable(ep) }.getOrDefault(ep)
@@ -170,6 +174,7 @@ class PlayerConnection(private val context: Context) {
                 messages.value = "无法获取音频地址（可能是付费单集）"
                 return@launch
             }
+            app.repo.syncPlayContext(full, from)
             val server = runCatching { app.repo.serverProgress(full) }.getOrNull() ?: full.progressSec
             val startMs = if (full.durationSec > 0 && server >= full.durationSec - 10) 0L else server * 1000L
             c.setMediaItem(PlaybackService.buildMediaItem(full), startMs)

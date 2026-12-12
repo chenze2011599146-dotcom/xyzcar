@@ -164,7 +164,17 @@ class PlaybackService : MediaSessionService() {
                 scope.launch { runCatching { App.instance.repo.reportProgress(ep, dur.toInt(), account) } }
                 // 恢复到「已播完」位置也会触发 ENDED：只有一直在播时才接着播，避免自己出声
                 if (!exo.playWhenReady) return
-                if (App.instance.local.queue.isNotEmpty()) playNextInQueue() else continueAfter(ep)
+                // 单集循环 > 用户排的队列 > 当前播放上下文（同一档节目顺次往下）> 算法续播
+                if (App.instance.local.repeatOne) {
+                    exo.seekTo(0)
+                    exo.play()
+                    return
+                }
+                if (App.instance.local.queue.isNotEmpty()) {
+                    playNextInQueue()
+                } else if (!(App.instance.local.autoContinue && playContextNext(ep))) {
+                    continueAfter(ep)
+                }
             }
         }
 
@@ -200,12 +210,13 @@ class PlaybackService : MediaSessionService() {
     }
 
     /**
-     * 系统「下一曲」（方向盘 / 媒体卡片 / 语音）：队列优先 → 自动接续的换集窗口 → 重新推荐一集。
+     * 系统「下一曲」（方向盘 / 媒体卡片 / 语音）：队列 → 播放上下文 → 自动接续的换集窗口 → 重新推荐一集。
      * 旧实现把它写成了 seekForward()，于是所有控制方的「下一曲」都变成了快进 30 秒。
      */
     private fun playNextEpisode(): Boolean {
         val local = App.instance.local
         if (local.queue.isNotEmpty()) { playNextInQueue(); return true }
+        currentEpisode()?.let { if (playContextNext(it)) return true }
         if (swapAuto()) return true
         val cur = currentEpisode() ?: return false
         val app = App.instance
@@ -219,6 +230,33 @@ class PlaybackService : MediaSessionService() {
             playAuto(pick, emptySet(), cur)
         }
         return true
+    }
+
+    /**
+     * 按播放上下文往后接一集：纯本地数据，断网也接得上。
+     *
+     * 返回 false 表示上下文里没有下一集、或者剩下的都放不了（付费 / 无音源），
+     * 调用方接着走算法续播，不会出现「播完就没了」。
+     */
+    private fun playContextNext(after: Episode): Boolean {
+        val repo = App.instance.repo
+        var cur = after
+        repeat(MAX_CONTEXT_SKIP) {
+            val next = repo.contextNext(cur) ?: return false
+            if (next.audioUrl.isNotEmpty()) {
+                scope.launch {
+                    val startSec = runCatching { repo.serverProgress(next) }.getOrNull() ?: next.progressSec
+                    val startMs = if (next.durationSec > 0 && startSec >= next.durationSec - 5) 0L else startSec * 1000L
+                    exo.setMediaItem(buildMediaItem(next), startMs)
+                    exo.prepare()
+                    exo.play()
+                    com.ryan.xyzcar.data.DebugLog.kv("player", "context_next", "eid" to next.eid)
+                }
+                return true
+            }
+            cur = next // 这集放不了，顺着上下文再往后找
+        }
+        return false
     }
 
     /**
@@ -251,6 +289,8 @@ class PlaybackService : MediaSessionService() {
         val app = App.instance
         val dur = exo.duration.takeIf { it > 0 } ?: return
         if (!app.local.autoContinue || app.local.queue.isNotEmpty() || plannedFor == ep.eid) return
+        // 上下文里有下一集就不必联网算：本地直接接得上
+        if (app.repo.contextNext(ep) != null) return
         if (dur - exo.currentPosition > AutoNext.PLAN_AHEAD_MS) return
         plannedFor = ep.eid
         val account = app.tokens.activeId
@@ -430,6 +470,8 @@ class PlaybackService : MediaSessionService() {
         /** 「上一曲」先回本集开头的阈值 */
         const val PREV_RESTART_MS = 3_000L
         const val REPORT_INTERVAL_MS = 30_000L
+        /** 上下文里最多连跳几集找可播的，防止脏数据死循环 */
+        private const val MAX_CONTEXT_SKIP = 5
         private const val KEY_EPISODE = "episode_json"
         private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
