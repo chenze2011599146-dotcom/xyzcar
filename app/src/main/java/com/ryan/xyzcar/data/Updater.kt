@@ -4,6 +4,10 @@ import android.content.Context
 import android.content.Intent
 import androidx.core.content.FileProvider
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import okhttp3.OkHttpClient
@@ -12,27 +16,38 @@ import java.io.File
 import java.io.IOException
 import java.security.MessageDigest
 
-/** Gitee 优先（国内稳定），失败再用 GitHub；安装包必须和 CI 同时发布的 .sha256 一致才允许安装 */
+/**
+ * 只认我们自己的渠道：仓库 chenze2011599146-dotcom/xyzcar 里 qiyuan-A07 分支发出来的发行版
+ * （tag 形如 `a07-v0.0.37`）。安装包必须和 Release 上的 SHA-256 一致才允许安装。
+ */
 class Updater(
     private val http: OkHttpClient,
     private val dir: File,
     private val sources: List<Source> = DEFAULT_SOURCES,
 ) {
-    data class Source(val name: String, val latestApi: String, val downloadBase: String)
+    /** [releasesApi] 返回发行版列表；[tagPrefix] 用来只挑本分支的包，上游或别的分支的包一律不认 */
+    data class Source(val name: String, val releasesApi: String, val tagPrefix: String)
 
-    data class Release(val tag: String, val notes: String) {
-        val version get() = tag.removePrefix("v")
-        val apkName get() = "xyzcar-$version.apk"
+    data class Release(
+        val tag: String,
+        val version: String,
+        val notes: String,
+        val apkUrl: String,
+        val apkName: String,
+        val sha256: String? = null,
+    ) {
+        /** 界面上只显示版本号，不暴露分支前缀 */
+        val display get() = "v$version"
     }
 
-    /** 各源上次的 ETag 和内容，用于 If-None-Match / 304 */
+    /** 各渠道上次的 ETag 和内容，用于 If-None-Match / 304 */
     private val metaDir = File(dir, "meta")
 
     fun latest(): Release {
         val errors = mutableListOf<String>()
         for (s in sources) {
             try {
-                return parseLatest(getLatest(s)) ?: throw IOException("返回内容不对")
+                return pick(getLatest(s), s.tagPrefix) ?: throw IOException("没有 ${s.tagPrefix}* 的发行版")
             } catch (e: Exception) {
                 errors += "${s.name}：${e.message ?: e.javaClass.simpleName}"
             }
@@ -44,26 +59,18 @@ class Updater(
         dir.mkdirs()
         val out = File(dir, r.apkName)
         dir.listFiles()?.filter { it.isFile && it.name != out.name }?.forEach { it.delete() }
-        val errors = mutableListOf<String>()
-        for (s in sources) {
-            try {
-                val url = "${s.downloadBase}/${r.tag}/${r.apkName}"
-                val expected = parseSha(get("$url.sha256")) ?: throw IOException("校验文件格式不对")
-                if (out.exists() && sha256(out) == expected) return out.also { onProgress(1f) }
-                val part = File(dir, r.apkName + ".part")
-                val actual = fetchTo(url, part, onProgress)
-                if (actual != expected) {
-                    part.delete()
-                    throw IOException("文件校验不一致")
-                }
-                out.delete()
-                if (!part.renameTo(out)) throw IOException("保存失败")
-                return out
-            } catch (e: Exception) {
-                errors += "${s.name}：${e.message ?: e.javaClass.simpleName}"
-            }
+        val expected = r.sha256 ?: runCatching { parseSha(get("${r.apkUrl}.sha256")) }.getOrNull()
+            ?: throw IOException("发行版缺少 SHA-256")
+        if (out.exists() && sha256(out) == expected) return out.also { onProgress(1f) }
+        val part = File(dir, r.apkName + ".part")
+        val actual = fetchTo(r.apkUrl, part, onProgress)
+        if (actual != expected) {
+            part.delete()
+            throw IOException("文件校验不一致")
         }
-        throw IOException(errors.joinToString("；"))
+        out.delete()
+        if (!part.renameTo(out)) throw IOException("保存失败")
+        return out
     }
 
     private fun getLatest(s: Source): String {
@@ -71,7 +78,7 @@ class Updater(
         val bodyFile = File(metaDir, "$key.json")
         val tagFile = File(metaDir, "$key.etag")
         val etag = if (bodyFile.exists() && tagFile.exists()) runCatching { tagFile.readText() }.getOrNull() else null
-        val req = Request.Builder().url(s.latestApi).header("Accept", "application/json")
+        val req = Request.Builder().url(s.releasesApi).header("Accept", "application/json")
             .apply { if (!etag.isNullOrEmpty()) header("If-None-Match", etag) }.build()
         http.newCall(req).execute().use { resp ->
             if (resp.code == 304 && etag != null) return bodyFile.readText()
@@ -121,36 +128,56 @@ class Updater(
         }
 
     companion object {
+        /** 我们自己的 GitHub 分支渠道：chenze2011599146-dotcom/xyzcar · qiyuan-A07 */
         val DEFAULT_SOURCES = listOf(
             Source(
-                "Gitee",
-                "https://gitee.com/api/v5/repos/xiayuryan/xyzcar/releases/latest",
-                "https://gitee.com/xiayuryan/xyzcar/releases/download",
-            ),
-            Source(
-                "GitHub",
-                "https://api.github.com/repos/xiayu1996/xyzcar/releases/latest",
-                "https://github.com/xiayu1996/xyzcar/releases/download",
+                "GitHub·qiyuan-A07",
+                "https://api.github.com/repos/chenze2011599146-dotcom/xyzcar/releases?per_page=30",
+                "a07-v",
             ),
         )
 
         private val json = Json { ignoreUnknownKeys = true }
 
-        fun parseLatest(text: String): Release? = runCatching {
-            val o = json.parseToJsonElement(text).jsonObject
-            val tag = o["tag_name"]?.jsonPrimitive?.content?.takeIf { it.startsWith("v") } ?: return null
-            Release(tag, cleanNotes(o["body"]?.jsonPrimitive?.content.orEmpty()))
+        /** 从发行版列表里挑本分支版本号最大的一条；草稿和预发布都不算 */
+        fun pick(text: String, prefix: String): Release? = runCatching {
+            json.parseToJsonElement(text).jsonArray
+                .mapNotNull { parseRelease(it.jsonObject) }
+                .filter { it.tag.startsWith(prefix) }
+                .maxWithOrNull { a, b -> compareVersions(a.version, b.version) }
         }.getOrNull()
 
+        private fun parseRelease(o: JsonObject): Release? = runCatching {
+            if (o["draft"]?.jsonPrimitive?.booleanOrNull == true) return null
+            if (o["prerelease"]?.jsonPrimitive?.booleanOrNull == true) return null
+            val tag = o["tag_name"]?.jsonPrimitive?.contentOrNull ?: return null
+            val version = tag.substringAfterLast('v').takeIf { it.isNotEmpty() && it.first().isDigit() } ?: return null
+            val assets = o["assets"]?.jsonArray ?: return null
+            val apk = assets.map { it.jsonObject }
+                .firstOrNull { it["name"]?.jsonPrimitive?.contentOrNull?.endsWith(".apk") == true } ?: return null
+            val apkName = apk["name"]?.jsonPrimitive?.contentOrNull ?: return null
+            val apkUrl = apk["browser_download_url"]?.jsonPrimitive?.contentOrNull ?: return null
+            // GitHub 会给附件算 sha256 digest；老发行版没有的话，下载时再读同名 .sha256
+            val digest = apk["digest"]?.jsonPrimitive?.contentOrNull
+                ?.removePrefix("sha256:")
+                ?.takeIf { parseSha(it) != null }
+            Release(tag, version, cleanNotes(o["body"]?.jsonPrimitive?.contentOrNull.orEmpty()), apkUrl, apkName, digest)
+        }.getOrNull()
+
+        private fun versionParts(v: String): List<Int> =
+            v.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
+
         /** 按数字逐段比较：0.0.10 > 0.0.9 */
-        fun isNewer(remote: String, current: String): Boolean {
-            val a = remote.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
-            val b = current.removePrefix("v").split('.').map { it.toIntOrNull() ?: 0 }
-            for (i in 0 until maxOf(a.size, b.size)) {
-                val d = a.getOrElse(i) { 0 } - b.getOrElse(i) { 0 }
-                if (d != 0) return d > 0
+        fun isNewer(remote: String, current: String): Boolean = compareVersions(remote, current) > 0
+
+        private fun compareVersions(a: String, b: String): Int {
+            val x = versionParts(a)
+            val y = versionParts(b)
+            for (i in 0 until maxOf(x.size, y.size)) {
+                val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
+                if (d != 0) return d
             }
-            return false
+            return 0
         }
 
         fun parseSha(text: String): String? = Regex("^[0-9a-fA-F]{64}").find(text.trim())?.value?.lowercase()
