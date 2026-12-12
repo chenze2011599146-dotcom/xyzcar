@@ -229,7 +229,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                         update = UpdateState.Available(rel)
                         if (silent && app.local.notifiedUpdate != rel.tag) {
                             app.local.notifiedUpdate = rel.tag
-                            player.messages.value = "发现新版本 ${rel.tag}，可在「我的」里更新"
+                            player.messages.value = "发现新版本 ${rel.display}，可在「我的」里更新"
                         }
                     }
                     !silent -> update = UpdateState.Latest
@@ -245,7 +245,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
         val rel = (update as? UpdateState.Available)?.release ?: return
         app.local.skippedUpdate = rel.tag
         update = UpdateState.Idle
-        player.messages.value = "已跳过 ${rel.tag}，有更新的版本时再提示"
+        player.messages.value = "已跳过 ${rel.display}，有更新的版本时再提示"
     }
 
     fun downloadUpdate() {
@@ -263,7 +263,7 @@ class AppViewModel(application: Application) : AndroidViewModel(application) {
                 // 车机不允许本应用直接安装时，把安装包存到文件管理能看到的位置
                 val canInstall = Updater.canInstall(app)
                 val copies = if (canInstall) emptyList() else withContext(Dispatchers.IO) {
-                    PublicFiles.prune(app, "xyzcar-%.apk")
+                    PublicFiles.prune(app, "xyzcar%.apk")
                     PublicFiles.save(app, apk.name, "application/vnd.android.package-archive") { out -> apk.inputStream().use { it.copyTo(out) } }
                 }
                 DebugLog.kv("update", "ready", "tag" to rel.tag, "can_install" to canInstall, "copies" to copies.size, "installer" to Updater.selfInstaller(app))
