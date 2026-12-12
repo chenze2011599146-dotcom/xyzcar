@@ -35,7 +35,6 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Close
-import androidx.compose.material.icons.filled.VerticalAlignTop
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.Icon
@@ -83,8 +82,6 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import androidx.compose.ui.graphics.painter.Painter
-import androidx.compose.ui.graphics.vector.rememberVectorPainter
 import com.ryan.xyzcar.ui.components.McIcons
 
 private enum class SearchTab(val label: String, val type: String) { All("综合", "ALL"), Podcasts("节目", "PODCAST"), Episodes("单集", "EPISODE") }
@@ -331,68 +328,9 @@ fun HistoryScreen(vm: AppViewModel, onBack: (() -> Unit)?) {
 
 @Composable
 fun QueueScreen(vm: AppViewModel, onBack: (() -> Unit)?) {
-    val q = remember(vm.queueVersion) { vm.repo.queue }
-    fun changed() = vm.bumpQueue()
-
     ScreenHeader("播放列表", onBack) {
-        if (q.isNotEmpty()) BigButton("清空", secondary = true) { vm.repo.clearQueue(); changed() }
+        com.ryan.xyzcar.ui.components.QueueClearButton(vm, asButton = true)
     }
-    if (q.isEmpty()) {
-        EmptyBox("播放列表是空的，在单集旁点「加入播放列表」")
-        return
-    }
-    Text(
-        "共 ${q.size} 集 · 当前单集播完后从第一项开始自动播放",
-        style = MaterialTheme.typography.bodyMedium, color = Xyz.sub,
-        modifier = Modifier.padding(bottom = Dims.gap),
-    )
-    LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), modifier = Modifier.fillMaxSize()) {
-        itemsIndexed(q, key = { _, ep -> ep.eid }) { i, ep ->
-            Box(Modifier.animateItem()) {
-                QueueRow(
-                    ep, first = i == 0,
-                    onOpen = { vm.push(Route.EpisodeDetail(ep)) },
-                    onPlay = { vm.repo.removeFromQueue(ep.eid); changed(); vm.player.play(ep) },
-                    onTop = { vm.repo.moveInQueue(ep.eid, -i); changed() },
-                    onRemove = { vm.repo.removeFromQueue(ep.eid); changed() },
-                )
-            }
-        }
-    }
+    // 和详情页的底部弹窗共用一套内容：正在播放 / 连播说明 / 队列
+    com.ryan.xyzcar.ui.components.QueueBody(vm, Modifier.fillMaxSize())
 }
-
-/** 车里逐格挪太费事，排序只留「移到最前」；第一项不显示按钮但占位，两列对齐 */
-@Composable
-internal fun QueueRow(
-    ep: Episode, first: Boolean,
-    onOpen: () -> Unit, onPlay: () -> Unit, onTop: () -> Unit, onRemove: () -> Unit,
-) {
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val stacked = maxWidth < QUEUE_ROW_INLINE_MIN
-        val x = Xyz
-        val tools: @Composable () -> Unit = {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Box(Modifier.size(Dims.touch)) {
-                    androidx.compose.animation.AnimatedVisibility(!first, enter = fadeIn(), exit = fadeOut()) {
-                        RoundIconButton(rememberVectorPainter(Icons.Filled.VerticalAlignTop), "移到最前", size = 56.dp, tint = x.sub, onClick = onTop)
-                    }
-                }
-                RoundIconButton(McIcons.close, "移出播放列表", size = 56.dp, tint = x.sub, onClick = onRemove)
-            }
-        }
-        if (stacked) {
-            Column {
-                EpisodeRow(ep, onOpen = onOpen, onPlay = onPlay)
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) { tools() }
-            }
-        } else {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.weight(1f)) { EpisodeRow(ep, onOpen = onOpen, onPlay = onPlay) }
-                tools()
-            }
-        }
-    }
-}
-
-/** 封面 96 + 标题至少 260 + 播放键 72 + 2 个按钮 152 */
-private val QUEUE_ROW_INLINE_MIN = 640.dp

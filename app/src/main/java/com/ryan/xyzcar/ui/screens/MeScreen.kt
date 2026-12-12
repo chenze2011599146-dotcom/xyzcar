@@ -102,7 +102,7 @@ import com.ryan.xyzcar.ui.components.BigButton
 import com.ryan.xyzcar.ui.components.Cover
 import com.ryan.xyzcar.ui.components.McIcons
 
-const val REPO_URL = "https://github.com/xiayu1996/xyzcar"
+const val REPO_URL = "https://github.com/chenze2011599146-dotcom/xyzcar"
 const val LICENSE_NAME = "PolyForm 非商用 1.0.0"
 const val DISCLAIMER = "非官方第三方客户端，仅供个人学习交流，与小宇宙官方无关，禁止商业用途。节目内容版权归原作者及平台所有。"
 
@@ -330,9 +330,9 @@ private fun UpdateTile(vm: AppViewModel, modifier: Modifier = Modifier) {
     val title = when (s) {
         UpdateState.Idle, UpdateState.Latest -> "检查更新"
         UpdateState.Checking -> "正在检查…"
-        is UpdateState.Available -> "发现新版本 ${s.release.tag}"
+        is UpdateState.Available -> "发现新版本 ${s.release.display}"
         is UpdateState.Downloading -> "正在下载 ${(s.progress * 100).toInt()}%"
-        is UpdateState.Ready -> if (canInstall) "安装 ${s.release.tag}" else "用文件管理安装"
+        is UpdateState.Ready -> if (canInstall) "安装 ${s.release.display}" else "用文件管理安装"
         is UpdateState.Failed -> "检查失败，点击重试"
     }
     val hint = when (s) {
@@ -397,9 +397,9 @@ private fun UpdateRow(vm: AppViewModel) {
         UpdateState.Idle -> "检查更新"
         UpdateState.Checking -> "正在检查更新…"
         UpdateState.Latest -> "已是最新版本"
-        is UpdateState.Available -> "发现新版本 ${s.release.tag}，点击下载"
-        is UpdateState.Downloading -> "正在下载 ${s.release.tag}"
-        is UpdateState.Ready -> if (canInstall) "安装 ${s.release.tag}" else "用文件管理安装 ${s.release.tag}"
+        is UpdateState.Available -> "发现新版本 ${s.release.display}，点击下载"
+        is UpdateState.Downloading -> "正在下载 ${s.release.display}"
+        is UpdateState.Ready -> if (canInstall) "安装 ${s.release.display}" else "用文件管理安装 ${s.release.display}"
         is UpdateState.Failed -> if (s.release != null) "下载失败，点击重试" else "检查失败，点击重试"
     }
     val hint = when (s) {

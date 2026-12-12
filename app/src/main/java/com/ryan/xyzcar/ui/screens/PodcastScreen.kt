@@ -74,6 +74,10 @@ fun PodcastScreen(vm: AppViewModel, pid: String, onBack: (() -> Unit)?) {
                     info.data?.let { p ->
                         PodcastHero(vm, p, { updated -> info.data = updated }, onPlayFirst = {
                             eps.items.firstOrNull()?.let { actions.play(it) }
+                        }, onPlayAll = {
+                            // 以整张节目单为播放上下文：播完这一集接着往下，不用手动一集集加
+                            val list = if (oldestFirst) eps.items.reversed() else eps.items
+                            actions.playAll(list)
                         })
                     } ?: info.error?.let { ErrorBox(it) { info.load(true) } }
                 }
@@ -104,8 +108,12 @@ fun PodcastScreen(vm: AppViewModel, pid: String, onBack: (() -> Unit)?) {
  * 节目头 = 车机版喜马拉雅的骨架：左边一张方封面，右边标题 + 作者 + 播放/订阅/集数数据 + 主次按钮。
  * 配色和圆角沿用本 App 的暖白 + 淡灰，不跟截图里的红。
  */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun PodcastHero(vm: AppViewModel, p: Podcast, onUpdated: (Podcast) -> Unit, onPlayFirst: () -> Unit) {
+private fun PodcastHero(
+    vm: AppViewModel, p: Podcast, onUpdated: (Podcast) -> Unit,
+    onPlayFirst: () -> Unit, onPlayAll: () -> Unit,
+) {
     val ps by vm.player.state.collectAsState()
     val x = Xyz
     val tint = p.color?.original?.let(::parseHex) ?: Xyz.accent
@@ -144,14 +152,16 @@ private fun PodcastHero(vm: AppViewModel, p: Podcast, onUpdated: (Podcast) -> Un
                 if (p.episodeCount > 0) Stat("连载集数", "${p.episodeCount}")
             }
             Spacer(Modifier.height(14.dp))
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
+            // 三个按钮走 FlowRow：窄屏（分屏 / 左侧卡片展开）会自动折行，不会挤出卡片
+            FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(Dims.gap),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 val playingThis = ps.isPlaying && ps.episode?.pid == p.pid
                 BigButton(if (playingThis) "正在播放" else "继续播放", tinted = true) {
                     if (ps.episode != null) vm.player.togglePlay() else onPlayFirst()
                 }
+                BigButton("顺序播放", secondary = true) { onPlayAll() }
                 SubscribeButtons(vm, p, onUpdated)
             }
             if (p.description.isNotEmpty()) {

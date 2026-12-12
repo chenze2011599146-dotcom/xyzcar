@@ -81,6 +81,11 @@ fun EpisodeScreen(vm: AppViewModel, initial: Episode, onBack: (() -> Unit)?) {
     val ep = h.data?.let { it.copy(progressSec = initial.progressSec) } ?: initial
     val actions = EpisodeActions(vm)
     val ps by vm.player.state.collectAsState()
+    // 这一档节目的单集列表：右栏用它，播放上下文也用它（播完顺着往下接，不再「播完就没了」）
+    val eps = if (ep.pid.isNotEmpty()) {
+        vm.pagedHolder<Episode>("pod:${ep.pid}:eps", { it.eid }) { key -> vm.repo.episodes(ep.pid, key) }
+    } else null
+    LaunchedEffect(ep.pid) { eps?.ensureLoaded() }
 
     Accented(ep.color) {
         Column {
@@ -102,17 +107,16 @@ fun EpisodeScreen(vm: AppViewModel, initial: Episode, onBack: (() -> Unit)?) {
                     item { EpisodeHero(ep, playing = ps.isPlaying && ps.episode?.eid == ep.eid, vm = vm) }
                     item {
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(Dims.gap), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                            BigButton(if (ep.progressSec > 0) "继续播放" else "播放") { actions.play(ep) }
+                            BigButton(if (ep.progressSec > 0) "继续播放" else "播放") { actions.play(ep, eps?.items) }
                             BigButton("加入队列", secondary = true) { actions.enqueue(ep) }
+                            BigButton("下一首播放", secondary = true) { actions.playNext(ep) }
                             if (ep.pid.isNotEmpty()) BigButton("查看节目", secondary = true) { vm.push(Route.PodcastDetail(ep.pid)) }
                         }
                     }
                     item { NowPlayingSeek(vm, ep.eid) }
                     item { Shownotes(vm, ep) }
                 }
-                if (ep.pid.isNotEmpty()) {
-                    val eps = vm.pagedHolder<Episode>("pod:${ep.pid}:eps", { it.eid }) { key -> vm.repo.episodes(ep.pid, key) }
-                    LaunchedEffect(ep.pid) { eps.ensureLoaded() }
+                if (eps != null) {
                     Column(Modifier.weight(1f).fillMaxHeight()) {
                         AutoLoadList(eps.listState, eps.loading && eps.loadedOnce, eps.end, eps::loadMore) {
                             // 标题放进列表里当第一项，避免和列表首行叠在一起被裁掉
@@ -136,7 +140,7 @@ fun EpisodeScreen(vm: AppViewModel, initial: Episode, onBack: (() -> Unit)?) {
                                 EpisodeRow(
                                     full,
                                     onOpen = { actions.open(full) },
-                                    onPlay = { actions.play(full) },
+                                    onPlay = { actions.play(full, eps.items) },
                                     onEnqueue = { actions.enqueue(full) },
                                     showPodcast = false,
                                     playing = ps.episode?.eid == full.eid,

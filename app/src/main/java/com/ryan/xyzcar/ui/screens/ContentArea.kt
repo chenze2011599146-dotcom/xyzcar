@@ -75,13 +75,30 @@ fun ContentArea(vm: AppViewModel) {
 
 class EpisodeActions(private val vm: AppViewModel) {
     fun open(ep: Episode) = vm.push(Route.EpisodeDetail(ep))
-    fun play(ep: Episode) {
-        if (vm.player.state.value.episode?.eid == ep.eid) vm.player.togglePlay() else vm.player.play(ep)
+
+    /** [from] 传它所在的列表：建立播放上下文，播完顺着这个列表往下接 */
+    fun play(ep: Episode, from: List<Episode>? = null) {
+        if (vm.player.state.value.episode?.eid == ep.eid) vm.player.togglePlay() else vm.player.play(ep, from)
     }
+
+    /** 「顺序播放」：以整张节目单为上下文，从 [start] 起播 */
+    fun playAll(list: List<Episode>, start: Episode? = null) {
+        val ep = start ?: list.firstOrNull() ?: return
+        vm.player.play(ep, list)
+    }
+
+    /** 加入队列末尾 */
     fun enqueue(ep: Episode) {
         vm.repo.enqueue(ep)
         vm.bumpQueue()
         vm.player.messages.value = "已加入播放列表：${ep.title}"
+    }
+
+    /** 插队：下一首就播它 */
+    fun playNext(ep: Episode) {
+        vm.repo.enqueueNext(ep)
+        vm.bumpQueue()
+        vm.player.messages.value = "下一首播放：${ep.title}"
     }
 }
 
